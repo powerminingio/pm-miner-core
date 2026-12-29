@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# PM-Miner Partition Table (16MB Flash, dual OTA, product storage)
+#
+# Layout (16,777,216 bytes total, no gaps):
+#   0x000000-0x008000  Bootloader          32 KB (managed by ESP-IDF)
+#   0x008000-0x009000  Partition table      4 KB (managed by ESP-IDF)
+#   0x009000-0x01E000  NVS                 84 KB (settings)
+#   0x01E000-0x020000  OTA data             8 KB (OTA state tracking)
+#   0x020000-0x620000  App OTA_0          6144 KB (primary OTA slot)
+#   0x620000-0xC20000  App OTA_1          6144 KB (secondary OTA slot)
+#   0xC20000-0x1000000 widgets            3968 KB (storage of a product laid over this repo)
+#
+# OTA cannot change this table: a unit with another one needs a USB flash of <board>.bin, which
+# returns its settings to defaults.
+#
+# Name,       Type, SubType,   Offset,     Size,     Flags
+nvs,          data, nvs,       0x9000,     0x15000,
+otadata,      data, ota,       0x1E000,    0x2000,
+ota_0,        app,  ota_0,     0x20000,    0x600000,
+ota_1,        app,  ota_1,     0x620000,   0x600000,
+widgets,      data, undefined, 0xC20000,   0x3E0000,

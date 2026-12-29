@@ -1,0 +1,136 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# PM-Miner target-neutral default configuration
+
+# CPU Frequency
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
+
+# System Event Task (WiFi callbacks run connectStratumPipeline which needs stack)
+CONFIG_ESP_SYSTEM_EVENT_TASK_STACK_SIZE=4096
+
+# Allow longer display SPI bursts during provisioning QR transitions (default 300ms is too tight).
+CONFIG_ESP_INT_WDT_TIMEOUT_MS=800
+
+# FreeRTOS Configuration
+CONFIG_FREERTOS_HZ=1000
+# 2048 (the IDF default) is too small for the work our static timers do on the
+# timer service task: DeviceGateway's deferred network-service start calls
+# timezoneServiceInit(), which reads NVS. WiFiManager's reconnect timer also
+# runs here. 2 KB of internal DRAM for a stack that several callbacks share.
+CONFIG_FREERTOS_TIMER_TASK_STACK_DEPTH=4096
+CONFIG_FREERTOS_USE_TRACE_FACILITY=y
+CONFIG_FREERTOS_USE_STATS_FORMATTING_FUNCTIONS=y
+
+# Logging. The default and maximum log levels come from logging.level in the board
+# YAML (build_pipeline.py writes them into sdkconfig.generated.defaults).
+CONFIG_LOG_COLORS=y
+
+# Compiler Options
+CONFIG_COMPILER_CXX_EXCEPTIONS=n
+CONFIG_COMPILER_CXX_RTTI=y
+CONFIG_COMPILER_OPTIMIZATION_SIZE=y
+
+# Network Configuration
+CONFIG_LWIP_MAX_SOCKETS=24
+CONFIG_LWIP_TCPIP_RECVMBOX_SIZE=32
+# Connections lwIP holds for accept() before it resets new ones. The default 6 reset the 7th
+# parallel connection: a phone's probes plus its sign-in sheet loading the setup page.
+CONFIG_LWIP_TCP_ACCEPTMBOX_SIZE=16
+CONFIG_LWIP_DNS_MAX_SERVERS=3
+# wall_clock_sync.cpp registers 0-3.pool.ntp.org. lwIP keeps this many and silently ignores
+# the rest (default 1), and it uses one at a time: the others are the fallback after a 15 s
+# receive timeout, instead of retrying the same name with a back-off of up to 150 s.
+CONFIG_LWIP_SNTP_MAX_SERVERS=4
+
+# cJSON parses recursively, about 64 bytes of stack per level. Its default limit of 1000
+# levels let a 1 KB request body of nested arrays overflow the httpd task's stack. Every tree
+# this firmware reads is under 8 levels deep. test/CMakeLists.txt gives the host suites the
+# same limit.
+CONFIG_CJSON_NESTING_LIMIT=16
+
+# ESP-IDF 6.1 options, both default on. The setup hotspot is open, so OWE-only
+# SoftAP is unused code and per-station state. Nothing subscribes to
+# ESP_HTTP_SERVER_EVENT (6.0 always posted them; 6.1 made it optional), so
+# turning it off saves the httpd task an event-loop post per request phase.
+CONFIG_ESP_WIFI_ENABLE_WPA3_OWE_SOFTAP=n
+CONFIG_HTTPD_ENABLE_EVENTS=n
+
+# 802.11k/v (RRM and WNM default on beneath it): with rm_enabled / btm_enabled in the STA
+# config the supplicant answers the access points' radio measurements and follows their BSS
+# transition requests, so managed office access points can move a miner to a nearer one.
+# Our own signal-based roaming is components/wifi/wifi_roam_policy.h; ESP-IDF's roaming app
+# stays off (it reconnects on every disconnect itself, against WifiRecoveryPolicy).
+CONFIG_ESP_WIFI_11KV_SUPPORT=y
+
+# mDNS responder (components/vendor/mdns, used by components/wifi). STA only: it is started on the
+# first STA GOT_IP and must never touch the SoftAP provisioning path, whose internal DRAM budget is
+# the tightest in the product. Task stack and all mDNS allocations go to PSRAM. The mdns task makes
+# no flash or NVS call, so a PSRAM stack is valid while no ISR is registered ESP_INTR_FLAG_IRAM (see
+# PsramStackInvariantTests).
+CONFIG_MDNS_PREDEF_NETIF_STA=y
+# CONFIG_MDNS_PREDEF_NETIF_AP is not set
+# CONFIG_MDNS_PREDEF_NETIF_ETH is not set
+CONFIG_MDNS_TASK_CREATE_FROM_SPIRAM=y
+CONFIG_MDNS_MEMORY_ALLOC_SPIRAM=y
+CONFIG_MDNS_MAX_SERVICES=2
+# CONFIG_MDNS_ENABLE_CONSOLE_CLI is not set
+# CONFIG_MDNS_ENABLE_BROWSE is not set
+
+# Long flash erases (an OTA begin erases the whole 3.5 MB image region) yield
+# every 20 ms with vTaskDelay(ERASE_YIELD_TICKS). One tick only sleeps to the
+# next tick boundary, which right after an erase burst can be immediate, so IDLE0
+# starved for >5 s (task watchdog) during OTA. Two ticks guarantee a whole one.
+CONFIG_SPI_FLASH_ERASE_YIELD_TICKS=2
+
+# Coredump disabled; no coredump flash partition is reserved.
+CONFIG_ESP_COREDUMP_ENABLE_TO_NONE=y
+# CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH is not set
+
+# OTA rollback protection.
+#
+# A firmware pushed over the web UI that boots and then crashes would otherwise
+# brick the unit until it is reflashed over USB. With this enabled the bootloader
+# marks a freshly written slot ESP_OTA_IMG_PENDING_VERIFY and reverts to the
+# previous slot unless the new firmware confirms itself (see
+# markOtaImageValidIfPending in main/task_manager.cpp).
+#
+# NOTE: this changes the *bootloader*, so it only takes effect after a USB
+# reflash — an app-only OTA leaves it inert. It also lives in the build-directory
+# sdkconfig, which wins over this file, so stale build dirs must be deleted; a
+# #error in components/ota/ota_manager.cpp enforces that.
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
+# Anti-rollback is deliberately off: it burns eFuses and additionally requires a
+# secure_version scheme.
+# CONFIG_BOOTLOADER_APP_ANTI_ROLLBACK is not set
+
+# Reduce peak TLS RAM for HTTPS clients. Dynamic buffers size the
+# receive buffer per record, in PSRAM: the 16 KB maximum costs nothing until a server sends
+# a full-size record, which arbitrary hosts do (a larger record ends the session).
+CONFIG_MBEDTLS_DYNAMIC_BUFFER=y
+CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y
+CONFIG_MBEDTLS_SSL_IN_CONTENT_LEN=16384
+CONFIG_MBEDTLS_SSL_OUT_CONTENT_LEN=2048
+CONFIG_MBEDTLS_HARDWARE_AES=n
+CONFIG_MBEDTLS_HARDWARE_SHA=n
+# Servers still send a root the bundle has, cross-signed by an old root it no longer has
+# (api.coingecko.com: GTS Root R4 signed by GlobalSign Root CA); without this every such
+# handshake fails verification. About 700 bytes of TLS heap, in PSRAM with EXTERNAL_MEM_ALLOC.
+CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_CROSS_SIGNED_VERIFY=y
+
+# Per-pool "skip certificate verification" (pool.skip_cert_verify) for self-signed
+# Stratum TLS endpoints (self-hosted Public Pool, ckpool behind a proxy). Off by
+# default for every pool; without these esp-tls refuses the flag at connect.
+CONFIG_ESP_TLS_INSECURE=y
+CONFIG_ESP_TLS_SKIP_SERVER_CERT_VERIFY=y
+
+# ChaCha20-Poly1305 is the AEAD the Stratum V2 Noise handshake mandates
+# (Noise_NX_Secp256k1+EllSwift_ChaChaPoly_SHA256). Off by default in ESP-IDF
+# because TLS does not need it here.
+CONFIG_MBEDTLS_CHACHA20_C=y
+CONFIG_MBEDTLS_CHACHAPOLY_C=y
+
+# The status LEDs' RMT (WS2812B): a whole frame sits in the channel's memory, so its ISR only sees
+# the end of a frame and needs no IRAM. In flash it saves ~2.5 KB of internal RAM. No RMT ISR is
+# cache-safe either way (no ESP_INTR_FLAG_IRAM).
+CONFIG_RMT_TX_ISR_HANDLER_IN_IRAM=n
+CONFIG_RMT_RX_ISR_HANDLER_IN_IRAM=n
+CONFIG_RMT_ENCODER_FUNC_IN_IRAM=n

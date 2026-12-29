@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: GPL-3.0-only
+menu "PM-Miner"
+
+config PM_SERIAL_DEMO_COMMANDS
+    bool "USB serial demo commands (block_found, personal_best)"
+    default n
+    help
+        Reads line commands from the USB serial console to play the Block Found
+        celebration or a personal-best moment without one happening. For demos and UI testing only: a simulated block
+        also shows in /api/gateway, so customer builds leave this off.
+
+config PM_DEBUG_FAULT_INJECTION
+    bool "Fault-injection endpoint (POST /api/debug/inject)"
+    default n
+    help
+        Registers POST /api/debug/inject, which makes a driver report a chosen
+        fault for a while (PMBus loss, power-good lost, over-current, input
+        over-voltage...) so error handling can be exercised on a test unit.
+        The endpoint has no authentication. Test images only:
+        `tools/build_pipeline.py <board> --debug-inject` builds one into its own
+        directory, and every other build forces this off.
+
+config PM_BOOT_OVERRIDE
+    bool
+    help
+        Selected by the option of an image kind that has a boot of its own:
+        app_main() then calls PMMain::bootOverride() (components/boot) instead
+        of systemInit().
+
+endmenu

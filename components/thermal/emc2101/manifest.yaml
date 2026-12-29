@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: GPL-3.0-only
+component:
+  name: emc2101
+  namespace: PMThermal
+  description: "Microchip EMC2101 temperature sensor and fan controller driver"
+
+drivers:
+  emc2101:
+    description: "Microchip EMC2101 temperature sensor and fan controller"
+    sources:
+      - emc2101_driver.cpp
+    config_struct:
+      - TempSensorConfig
+      - FanConfig
+    init_phase: thermal_sensor
+    init_after: [vr]
+
+resources:
+  tasks: []

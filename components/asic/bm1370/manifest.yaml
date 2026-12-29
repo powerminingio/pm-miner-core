@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: GPL-3.0-only
+component:
+  name: bm1370
+  namespace: PMAsic
+  description: "Bitmain BM1370 SHA-256 mining ASIC driver"
+
+drivers:
+  bm1370:
+    description: "Bitmain BM1370 SHA-256 mining ASIC"
+    sources:
+      - bm1370_driver.cpp
+      - bm1370_algorithms.cpp
+      # BM13xx protocol and state shared with BM1373.
+      - ../bm13xx/bm13xx_driver_base.cpp
+    config_struct: AsicConfig
+    init_phase: asic
+    frequency_range: [50, 800]    # MHz — PLL limits
+    voltage_range: [800, 1400]    # mV — safe core voltage
+    startup_baud: 115200          # UART baud for config phase
+    work_baud: 1000000            # UART baud for mining phase
+    periodic_reset_required: false
+    periodic_reset_interval_ms: 0
+    # Re-arming after the no-pool-work hash gate (rail cycle + chip re-init)
+    # comes back at full rate on this family, so idle chips may be powered down.
+    no_work_hash_gate: true
+    # Voltage autotune: raise the hash rail one regulator step while the judge window's mean chip
+    # quality is below min_quality, never above the board's highest preset +
+    # ceiling_pct_over_preset. A board's voltage_autotune may override any field.
+    voltage_autotune:
+      min_quality: 0.995
+      ceiling_pct_over_preset: 7
+      settle_s: 15          # 3 counter samples (logDiagnostics(), every 5 s)
+      judge_s: 30
+      hold_s: 300
+
+resources:
+  tasks: []

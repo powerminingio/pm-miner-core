@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: GPL-3.0-only
+component:
+  name: physical_ui_input_gpio_button
+  namespace: PMDisplayUI
+  description: "Physical UI GPIO button input device"
+
+provides:
+  - type: physical_ui_input
+
+# Created by createButtonInputs() (a concrete class, no registry), outside the
+# component init loop, so the driver declares no init_phase.
+drivers:
+  gpio_button:
+    description: "Debounced GPIO push button with short, long and extra-long press actions"
+    sources:
+      - gpio_button_input_device.cpp
+    config_struct: PhysicalUiInputConfig
+    input_kind: button
+    board_fields:
+      - pin
+      - short_press_action
+      - long_press_action
+      - extra_long_press_action
+
+resources:
+  tasks: []
+

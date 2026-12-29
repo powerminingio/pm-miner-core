@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: GPL-3.0-only
+component:
+  name: logging
+  namespace: PMLogging
+  description: "Runtime logging components and telemetry mirrors"
+
+provides:
+  - type: telemetry
+
+resources:
+  tasks:
+    # The TCP log mirror's server (PSRAM stack, TaskMemoryDomain::Ui).
+    - name: tcp_log_mirror
+      priority: 2
+      stack_size: 4096

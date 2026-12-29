@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: GPL-3.0-only
+component:
+  name: pool
+  namespace: PMPool
+  description: "Pool protocol clients over a shared transport, plus work queue"
+
+provides:
+  - type: pool
+
+resources:
+  tasks:
+    - name: stratum_recv
+      priority: 5
+      stack_size: 16384
+  constants:
+    recv_buffer_size: 65536
+    sv2_max_frame_bytes: 4096
+    default_max_queue_depth: 4

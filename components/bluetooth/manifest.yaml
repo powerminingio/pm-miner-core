@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: GPL-3.0-only
+component:
+  name: bluetooth
+  namespace: PMBluetooth
+  description: "ESP-Miner-compatible BLE setup service for provisioning"
+
+provides:
+  - type: bluetooth
+    init_after: [wifi]
+
+resources:
+  tasks:
+    # Polls the provisioning AP state, brings the radio up after the grace
+    # period and defers the RESTART command. Sized for the NimBLE bring-up
+    # calls it makes; measure with GET /api/diagnostics/stacks before trimming.
+    - name: setup_ble_sup
+      priority: 3
+      stack_size: 4096

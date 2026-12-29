@@ -1,0 +1,57 @@
+# SPDX-License-Identifier: GPL-3.0-only
+component:
+  name: bm1373
+  namespace: PMAsic
+  description: "Bitmain BM1373 SHA-256 mining ASIC driver"
+
+drivers:
+  bm1373:
+    description: "Bitmain BM1373 SHA-256 mining ASIC"
+    sources:
+      - bm1373_driver.cpp
+      # Register encodings (PLL, ticket mask, version mask, fast UART) are
+      # identical across BM13xx; reused from the bm1370 component rather than
+      # forked. The generator lists it once in active_drivers.cmake.
+      - ../bm1370/bm1370_algorithms.cpp
+      # BM13xx protocol and state shared with BM1370.
+      - ../bm13xx/bm13xx_driver_base.cpp
+    config_struct: AsicConfig
+    init_phase: asic
+    frequency_range: [50, 800]    # MHz — PLL limits
+    voltage_range: [800, 1400]    # mV — safe core voltage
+    startup_baud: 115200          # UART baud for config phase
+    work_baud: 1000000            # UART baud for mining phase
+    periodic_reset_required: false
+    periodic_reset_interval_ms: 0
+    # Re-arming after the no-pool-work hash gate (rail cycle + chip re-init)
+    # comes back at full rate on this family, so idle chips may be powered down.
+    no_work_hash_gate: true
+    # Voltage autotune: raise the hash rail one regulator step while the judge window's mean chip
+    # quality is below min_quality, never above the board's highest preset +
+    # ceiling_pct_over_preset. A board's voltage_autotune may override any field.
+    voltage_autotune:
+      min_quality: 0.995
+      ceiling_pct_over_preset: 7
+      # Quality comes from host-checked nonces (under 1/s, halved at 256 samples), so it moves
+      # slowly: wait out most of the old samples after a step, then judge 15 min.
+      settle_s: 300
+      judge_s: 900
+      hold_s: 300
+    # How often the host must hand the chip a fresh job template.
+    #
+    # Score this on the POOL REJECT RATE, never on hashrate. The 0x90 counter tallies re-walked
+    # work, so a starved chip re-reporting nonces it already found still reads 100% of nominal while
+    # the pool rejects the duplicates.
+    #
+    # The upper bound is the full 16-bit version
+    # sweep at register 0x10 = 0x15A4: 65536 / (196608000 / 0x15A4) = 1.85 s.
+    # Past that the chip re-walks every (version, nonce) pair it has already
+    # tried. 500 ms keeps well below that and matches the NerdQAxePlus Q1373
+    # reference (main/boards/q1370.cpp m_asicJobIntervalMs).
+    #
+    # This is a CEILING, not a fixed rate: MiningCoordinator tightens it when
+    # it sees duplicate nonces and never goes slower than this value.
+    work_rotation_interval_ms: 500
+
+resources:
+  tasks: []

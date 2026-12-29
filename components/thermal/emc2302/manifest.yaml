@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: GPL-3.0-only
+component:
+  name: emc2302
+  namespace: PMThermal
+  description: "Microchip EMC2302 fan controller driver"
+
+drivers:
+  emc2302:
+    description: "Microchip EMC2302 dual-channel fan controller"
+    sources:
+      - emc2302_driver.cpp
+    config_struct:
+      - FanConfig
+    init_phase: thermal_sensor
+    init_after: [vr]
+    # Two PWM channels behind one I2C address: two fan entries may share it.
+    fan_channels: 2
+
+resources:
+  tasks: []

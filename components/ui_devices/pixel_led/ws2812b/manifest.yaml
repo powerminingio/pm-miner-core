@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: GPL-3.0-only
+component:
+  name: ws2812b
+  namespace: PMPixelLed
+  description: "WS2812B addressable RGB LED string driver over the RMT peripheral"
+
+drivers:
+  ws2812b:
+    description: "WS2812B one-wire addressable RGB LED string"
+    sources:
+      - ws2812b_driver.cpp
+    config_struct: PixelLedStringConfig
+    init_phase: display
+    max_led_count: 64
+
+resources:
+  tasks: []

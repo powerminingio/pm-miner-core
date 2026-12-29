@@ -1,0 +1,11 @@
+# Text is LF in the repository and in every working tree, on every platform: a shell script
+# or a generated header checked out with CRLF on Windows breaks the Linux build.
+* text=auto eol=lf
+
+*.webp binary
+*.png binary
+*.gif binary
+*.pdf binary
+*.ttf binary
+*.woff2 binary
+*.bin binary

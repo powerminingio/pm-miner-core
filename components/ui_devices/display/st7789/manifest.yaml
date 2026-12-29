@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: GPL-3.0-only
+component:
+  name: st7789
+  namespace: PMDisplay
+  description: "ST7789 TFT display driver (SPI and Intel 8080 i80)"
+
+drivers:
+  st7789:
+    description: "ST7789 TFT display over SPI or Intel 8080 i80 bus"
+    sources:
+      - st7789_driver.cpp
+    config_struct: DisplayConfig
+    init_phase: display
+    # width x height a board gets when its yaml leaves them out
+    default_resolution: [240, 240]
+    bus: spi
+    i80_capable: true
+    framebuffer_format: rgb565_be
+
+resources:
+  tasks: []

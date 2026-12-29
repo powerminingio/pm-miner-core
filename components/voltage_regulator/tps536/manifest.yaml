@@ -1,0 +1,34 @@
+# SPDX-License-Identifier: GPL-3.0-only
+component:
+  name: tps536
+  namespace: PMVoltageRegulator
+  description: "TI TPS53679/TPS53647 PMBus multiphase voltage regulator driver"
+
+drivers:
+  tps53679:
+    description: "TI TPS53679 PMBus voltage regulator (VR13 VID)"
+    sources:
+      - tps53679_driver.cpp
+      # Register map, VID conversion and code shared with TPS53647.
+      - tps536_driver_base.cpp
+      - ../pmbus/pmbus_vr_driver.cpp
+    config_struct: VRConfig
+    init_phase: vr
+    limits_source: board
+    board_fields:
+      - input_voltage_range
+  tps53647:
+    description: "TI TPS53647 PMBus voltage regulator (VR13 VID)"
+    sources:
+      - tps53647_driver.cpp
+      # Register map, VID conversion and code shared with TPS53679.
+      - tps536_driver_base.cpp
+      - ../pmbus/pmbus_vr_driver.cpp
+    config_struct: VRConfig
+    init_phase: vr
+    limits_source: board
+    board_fields:
+      - input_voltage_range
+
+resources:
+  tasks: []

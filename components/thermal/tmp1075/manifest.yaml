@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: GPL-3.0-only
+component:
+  name: tmp1075
+  namespace: PMThermal
+  description: "Texas Instruments TMP1075 digital temperature sensor driver"
+
+drivers:
+  tmp1075:
+    description: "TMP1075 standalone I2C temperature sensor"
+    sources:
+      - tmp1075_driver.cpp
+    config_struct:
+      - TempSensorConfig
+    init_phase: thermal_sensor
+    init_after: [vr]
+
+resources:
+  tasks: []

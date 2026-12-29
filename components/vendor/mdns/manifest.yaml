@@ -1,0 +1,7 @@
+component:
+  name: mdns
+  namespace: ""
+  description: "Vendored espressif/mdns 1.15.1 with the RFC 6762 section 8 probe tie-break fix"
+
+provides:
+  - type: vendor

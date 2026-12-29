@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: GPL-3.0-only
+component:
+  name: ssd1306
+  namespace: PMDisplay
+  description: "SSD1306 I2C OLED display driver (128x64)"
+
+drivers:
+  ssd1306:
+    description: "SSD1306 I2C OLED display (128x64)"
+    sources:
+      - ssd1306_driver.cpp
+    config_struct: DisplayConfig
+    init_phase: display
+    # width x height a board gets when its yaml leaves them out
+    default_resolution: [128, 64]
+    bus: i2c
+    framebuffer_format: mono
+
+resources:
+  tasks: []

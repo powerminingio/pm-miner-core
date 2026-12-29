@@ -1,0 +1,48 @@
+# SPDX-License-Identifier: GPL-3.0-only
+component:
+  name: ds4412
+  namespace: PMVoltageRegulator
+  description: "Analog Devices DS4412 adjustable current DAC trim driver"
+
+drivers:
+  ds4412:
+    description: "DS4412 dual-channel adjustable current DAC used for buck feedback trim"
+    sources:
+      - ds4412_driver.cpp
+    config_struct: VRConfig
+    init_phase: vr
+    limits_source: board
+    fixed_i2c_address: 0x48
+    board_fields:
+      - fs0_resistor_ohms
+      - fs1_resistor_ohms
+      - output
+      - feedback_upper_resistor_ohms
+    # Trim-network values, generated into driver_params.h; only this driver
+    # reads them, and validateHardwareConfig() owns the cross-field rules
+    # (selected FS resistor range, non-zero feedback divider).
+    driver_params:
+      - name: fs0_resistor_ohms
+        type: u32
+        default: 0
+      - name: fs1_resistor_ohms
+        type: u32
+        default: 0
+      - name: feedback_upper_resistor_ohms
+        type: u32
+        default: 0
+        min: 1
+      - name: output
+        field: output_channel
+        type: enum
+        default: out0
+        values:
+          out0: 0
+          output0: 0
+          '0': 0
+          out1: 1
+          output1: 1
+          '1': 1
+
+resources:
+  tasks: []

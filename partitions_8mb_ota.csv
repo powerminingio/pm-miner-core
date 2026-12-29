@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# PM-Miner Partition Table (8MB Flash, dual OTA)
+#
+# Layout (8,388,608 bytes total):
+#   0x000000-0x008000  Bootloader          32 KB (managed by ESP-IDF)
+#   0x008000-0x009000  Partition table      4 KB (managed by ESP-IDF)
+#   0x009000-0x015000  NVS                 48 KB (config parameters)
+#   0x015000-0x017000  OTA data             8 KB (OTA state tracking)
+#   0x017000-0x020000  Reserved             36 KB (keeps app 64 KB aligned)
+#   0x020000-0x410000  App OTA_0          4032 KB (primary OTA slot)
+#   0x410000-0x800000  App OTA_1          4032 KB (secondary OTA slot)
+#
+# Name,       Type, SubType,  Offset,     Size,     Flags
+nvs,          data, nvs,      0x9000,     0xC000,
+otadata,      data, ota,      0x15000,    0x2000,
+ota_0,        app,  ota_0,    0x20000,    0x3F0000,
+ota_1,        app,  ota_1,    0x410000,   0x3F0000,

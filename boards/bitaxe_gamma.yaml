@@ -1,0 +1,165 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# Bitaxe Gamma Board Configuration
+# Single BM1370 ASIC Bitcoin Miner
+# ESP32-S3 Based
+
+board:
+  name: "bitaxe_gamma"
+  mcu: esp32s3
+  variant: "ESP32-S3-WROOM-1-N16R8"  # 16MB Flash, 8MB PSRAM
+  description: "Bitaxe Gamma - Single BM1370 Bitcoin Miner"
+
+build:
+  flash_size: 16MB
+  flash_mode: qio
+  flash_freq: 80m
+  partition_table: partitions.csv
+  psram:
+    enabled: true
+    mode: oct
+    speed: 80m
+    use_malloc: true
+    malloc_always_internal: 8192
+    try_allocate_wifi_lwip: true
+    allow_bss_external: true
+
+# I2C Buses
+i2c:
+  buses:
+    - id: i2c0
+      sda: GPIO47
+      scl: GPIO48
+      frequency: 100000  # 100 kHz
+      pullup_enable: true
+
+# UART Buses
+uart:
+  buses:
+    - id: uart1
+      tx: GPIO17
+      rx: GPIO18
+      baud_rate: 115200
+      port: 1  # UART_NUM_1
+
+# ASIC Configuration
+asic:
+  - platform: bm1370
+    name: "asic_main"
+    uart_bus: uart1
+    reset_pin: GPIO1
+    chip_count: 1
+    default_frequency: 485  # MHz
+    default_voltage: 1166   # mV
+    small_core_count: 112
+
+# Voltage Regulator
+voltage_regulator:
+  hash_engine:
+    - platform: tps546d24a
+      name: "main_vr"
+      i2c_bus: i2c0
+      i2c_address: 0x24
+      voltage_range: [800, 1400]  # mV
+      current_limit: 20000  # mA (TPS546D24A rated 40A max, BitAxe Gamma uses ~15A)
+      default_switching_frequency_khz: 500  # kHz
+
+# Thermal Management
+thermal:
+  sensors:
+    - platform: emc2101
+      name: "asic_temp"
+      zone: "asic"
+      i2c_bus: i2c0
+      i2c_address: 0x4C
+      update_interval: 1000  # ms
+
+  fans:
+    - platform: emc2101
+      name: "main_fan"
+      i2c_bus: i2c0
+      i2c_address: 0x4C
+      pwm_channel: 0
+      default_speed: 50  # percent
+      min_speed: 20      # percent
+      max_speed: 100     # percent
+
+  thresholds:
+    - zone: "asic"
+      warning_temp: 75   # °C
+      critical_temp: 85  # °C
+      shutdown_temp: 95  # °C
+    - zone: "voltage_regulator"
+      warning_temp: 70   # °C
+      critical_temp: 80  # °C
+      shutdown_temp: 90  # °C
+
+  # PID defaults from ESP-Miner reference (NerdAxeGamma)
+  pid:
+    target_temp: 70
+    kp: 6.0
+    ki: 0.1
+    kd: 10.0
+
+# Display
+display:
+  - platform: ssd1306
+    name: "main_display"
+    i2c_bus: i2c0
+    i2c_address: 0x3C
+    width: 128
+    height: 64
+
+# Mining Pool Configuration
+pool:
+  primary:
+    url: "stratum+tcp://pool.powermining.io:3333"
+    username: "bc1qemf4axffz3rwdnzsv9vhsqyheaauwycstvle3j.bitaxe-pm"
+    password: "x"
+
+  fallback:
+    url: "stratum+tcp://solo.ckpool.org:3333"
+    username: "bc1qemf4axffz3rwdnzsv9vhsqyheaauwycstvle3j.bitaxe-pm"
+    password: "x"
+
+# WiFi Configuration (stored in NVS, these are defaults)
+wifi:
+  ssid: ""
+  password: ""
+  hostname: "bitaxe-gamma"
+
+# Web Interface
+web:
+  port: 80
+  enable_ota: true
+
+web_ui:
+  platform: http_server
+
+# Bluetooth LE setup service (ESP-Miner PR #1827 compatible GATT). Only advertises while the
+# provisioning SoftAP is up; torn down once Wi-Fi connects, and never started at all on a boot that
+# is already provisioned. Enabling this costs ~21 KB of static internal DRAM plus ~28 KB the BT
+# controller takes at radio start. That coexists with SoftAP provisioning only because no service
+# that needs internet holds its stack through it.
+bluetooth:
+  enabled: true
+
+physical_ui:
+  platform: monochrome_gateway_ui
+  inputs:
+    - platform: gpio_button
+      name: "factory_reset_button"
+      pin: GPIO0
+      active_low: true
+      pull_up: true
+      pull_down: false
+      debounce_ms: 30
+      poll_interval_ms: 20
+      long_press_ms: 3000
+      extra_long_press_ms: 10000
+      short_press_action: None
+      long_press_action: WifiSetup
+      extra_long_press_action: FactoryReset
+
+# Logging
+logging:
+  level: INFO

@@ -1,0 +1,82 @@
+# SPDX-License-Identifier: GPL-3.0-only
+component:
+  name: a3197
+  namespace: PMAsic
+  description: "Avalon A3197 SHA-256 mining ASIC driver"
+
+drivers:
+  a3197:
+    description: "Avalon A3197 SHA-256 mining ASIC"
+    sources:
+      - a3197_driver.cpp
+    config_struct: AsicConfig
+    init_phase: asic
+    frequency_range: [100, 1195]      # MHz
+    # Avalon sources use board-level rail control (often multi-chip series strings).
+    # Keep broad guardrail and let board YAML set the actual operating point.
+    voltage_range: [250, 90000]     # mV
+    startup_baud: 115200
+    work_baud: 4800000
+    periodic_reset_required: false
+    periodic_reset_interval_ms: 0
+    # A rail cycle and re-init brings the A3197 back at full rate, so the rail may be cut while
+    # there is no work.
+    no_work_hash_gate: true
+    # Voltage autotune: raise the hash rail one regulator step while the judge window's mean chip
+    # quality is below min_quality, never above the board's highest preset +
+    # ceiling_pct_over_preset. A board's voltage_autotune may override any field.
+    voltage_autotune:
+      min_quality: 0.991
+      ceiling_pct_over_preset: 7
+      settle_s: 120         # SmartSpeed re-sorts its groups after a step (hardware/a3197.md)
+      judge_s: 30           # 6 windows per judgement
+      hold_s: 300
+    # Board-tunable chip parameters, generated into driver_params.h; only this
+    # driver reads them. ss_th0..4 are the speed-search thresholds; the spdlog
+    # window is SPDLOG_TIMER[15:0], 43.6907 ms per LSB (114 => ~4.98 s).
+    driver_params:
+      - name: ss_th0
+        type: u32
+        default: 11151120   # 0x00AA2710
+      - name: ss_th1
+        type: u32
+        default: 32767      # 0x00007FFF
+      - name: ss_th2
+        type: u32
+        default: 1300000
+      - name: ss_th3
+        type: u32
+        default: 8
+      - name: ss_th4
+        type: u32
+        default: 0
+      - name: spdlog_window_lsb
+        type: u32
+        default: 114
+        min: 1
+        max: 65535
+      # SS_CTRL word for mining, written at the end of every PLL sequence. 0x00001C2A is Canaan's:
+      # SmartSpeed starts every core group on PLL1 and moves each between PLL0 and PLL3 on its own
+      # pass/fail record; 0xFFFF0C2A pins every group to PLL1.
+      - name: ss_ctrl
+        type: u32
+        default: 7210   # 0x00001C2A
+      # Core nonce-mask difficulty, a power of two up to 256; 0 follows the pool difficulty (clamped
+      # to 256). SmartSpeed decides on per-group pass counts at this mask, so it needs a low one;
+      # shares are filtered by TARGET. Canaan uses 2, but some chips stop hashing at so low a value;
+      # at 64 SmartSpeed sorts the groups the same.
+      - name: core_mask_difficulty
+        type: u32
+        default: 64
+        min: 0
+        max: 256
+      # Clock step of the fan tune, in modes with a fan-speed cap; Canaan tunes this chip in the
+      # same 6 MHz steps. 0 leaves the clock at the preset.
+      - name: clock_tune_step_mhz
+        type: u32
+        default: 6
+        min: 0
+        max: 50
+
+resources:
+  tasks: []

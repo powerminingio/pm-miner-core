@@ -1,0 +1,7 @@
+component:
+  name: secp256k1
+  namespace: ""
+  description: "Vendored bitcoin-core/secp256k1 (ellswift, extrakeys, schnorrsig)"
+
+provides:
+  - type: vendor

@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: GPL-3.0-only
+component:
+  name: asic
+  namespace: PMAsic
+  description: "ASIC driver framework"
+
+provides:
+  - type: asic
+
+resources:
+  tasks:
+    # AsicCommandQueue's processor; its stack is a static internal-DRAM block.
+    - name: asic_cmd
+      priority: 15
+      stack_size: 12288

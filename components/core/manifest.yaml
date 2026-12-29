@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: GPL-3.0-only
+component:
+  name: core
+  namespace: PMCore
+  description: "Board config, component registry, NVS config manager, fault registry, power and health policies, restart sequence"
+
+provides:
+  - type: core
+
+resources:
+  tasks: []

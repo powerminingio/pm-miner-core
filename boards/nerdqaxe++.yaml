@@ -1,0 +1,212 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# NerdQAxe++ Board Configuration
+# LilyGO T-Display-S3 based controller + 4x BM1370 ASICs
+
+board:
+  name: "nerdqaxe++"
+  # OTA identity token ('+' is illegal in the token; see board.ota_id rules in BUILD.md)
+  ota_id: "nerdqaxe_pp"
+  mcu: esp32s3
+  variant: "ESP32-S3-WROOM-1-N16R8"
+  description: "NerdQAxe++ - Quad BM1370 Bitcoin Miner"
+
+build:
+  flash_size: 16MB
+  flash_mode: qio
+  flash_freq: 80m
+  partition_table: partitions.csv
+  psram:
+    enabled: true
+    mode: oct
+    speed: 80m
+    use_malloc: true
+    malloc_always_internal: 8192
+    try_allocate_wifi_lwip: true
+    allow_bss_external: true
+
+# I2C Buses
+i2c:
+  buses:
+    - id: i2c0
+      sda: GPIO44
+      scl: GPIO43
+      frequency: 100000
+      pullup_enable: true
+
+# UART Buses
+uart:
+  buses:
+    - id: uart1
+      tx: GPIO17
+      rx: GPIO18
+      baud_rate: 115200
+      port: 1
+
+# ASIC Configuration (4x BM1370 on one chain)
+asic:
+  - platform: bm1370
+    name: "asic_chain"
+    uart_bus: uart1
+    reset_pin: GPIO1
+    power_topology: parallel
+    chip_count: 4
+    default_frequency: 600  # MHz (NerdQAxe++ reference default)
+    default_voltage: 1150   # mV (NerdQAxe++ reference default)
+    small_core_count: 112
+
+# Voltage Regulators
+voltage_regulator:
+  hash_engine:
+    # Main ASIC rail: TPS53647 @ 0x71
+    - platform: tps53647
+      name: "main_vr"
+      i2c_bus: i2c0
+      i2c_address: 0x71
+      enable_pin: GPIO10
+      power_good_pin: GPIO11
+      phases: 3
+      voltage_range: [800, 1400] # mV
+      input_voltage_range: [10800, 14400] # mV
+      current_limit: 90000       # mA (90A)
+      trim_steps: 0
+      default_switching_frequency_khz: 500  # kHz
+
+  auxiliary:
+    # AUX VR: GPIO-only enable/disable rail
+    - platform: dumb
+      name: "aux_vr"
+      enable_pin: GPIO13
+      voltage_range: [0, 0]
+      stabilization_delay_ms: 100
+
+# Thermal Management
+thermal:
+  sensors:
+    - platform: tmp1075
+      name: "asic_temp"
+      zone: "asic"
+      i2c_bus: i2c0
+      i2c_address: 0x48
+      update_interval: 1000
+
+    - platform: tmp1075
+      name: "vr_temp"
+      zone: "voltage_regulator"
+      i2c_bus: i2c0
+      i2c_address: 0x49
+      update_interval: 1000
+
+  fans:
+    - platform: emc2302
+      name: "fan_0"
+      i2c_bus: i2c0
+      i2c_address: 0x2E
+      pwm_channel: 0
+      default_speed: 50
+      min_speed: 20
+      max_speed: 100
+    - platform: emc2302
+      name: "fan_1"
+      i2c_bus: i2c0
+      i2c_address: 0x2E
+      pwm_channel: 1
+      default_speed: 50
+      min_speed: 20
+      max_speed: 100
+
+  thresholds:
+    - zone: "asic"
+      warning_temp: 75
+      critical_temp: 85
+      shutdown_temp: 95
+    - zone: "voltage_regulator"
+      warning_temp: 70
+      critical_temp: 80
+      shutdown_temp: 90
+
+  # PID defaults from ESP-Miner reference (NerdQAxe+/++)
+  pid:
+    target_temp: 70
+    kp: 8.0
+    ki: 0.18
+    kd: 2.0
+
+display:
+  - platform: st7789
+    name: "main_display"
+    interface: i80
+    dc_pin: GPIO7
+    cs_pin: GPIO6
+    wr_pin: GPIO8
+    rd_pin: GPIO9
+    reset_pin: GPIO5
+    backlight_pin: GPIO38
+    power_pin: GPIO15
+    data_pins: [GPIO39, GPIO40, GPIO41, GPIO42, GPIO45, GPIO46, GPIO47, GPIO48]
+    i80_pclk_hz: 6528000
+    width: 170
+    height: 320
+    x_offset: 0
+    y_offset: 35
+    rotation_deg: 270
+    invert_color: true
+
+# Mining Pool Configuration
+pool:
+  primary:
+    url: "stratum+tcp://pool.powermining.io:3333"
+    username: "bc1qemf4axffz3rwdnzsv9vhsqyheaauwycstvle3j.nerdqaxe-pm"
+    password: "x"
+
+  fallback:
+    url: "stratum+tcp://solo.ckpool.org:3333"
+    username: "bc1qemf4axffz3rwdnzsv9vhsqyheaauwycstvle3j.nerdqaxe-pm"
+    password: "x"
+
+# WiFi Configuration (stored in NVS, these are defaults)
+wifi:
+  ssid: ""
+  password: ""
+  hostname: "nerdqaxe-plus-plus"
+
+# Web Interface
+web:
+  port: 80
+  enable_ota: true
+
+web_ui:
+  platform: http_server
+
+# Bluetooth LE setup service (ESP-Miner PR #1827 compatible GATT). Only advertises while the
+# provisioning SoftAP is up; torn down once Wi-Fi connects, and never started at all on a boot that
+# is already provisioned. Enabling this costs ~21 KB of static internal DRAM plus ~28 KB the BT
+# controller takes at radio start. That coexists with SoftAP provisioning only because no service
+# that needs internet holds its stack through it.
+bluetooth:
+  enabled: true
+
+physical_ui:
+  platform: color_gateway_ui
+  gamma_default: 2.2
+  color_temperature_default: 6500
+  inputs:
+    - platform: gpio_button
+      name: "factory_reset_button"
+      pin: GPIO0
+      active_low: true
+      pull_up: true
+      pull_down: false
+      debounce_ms: 30
+      poll_interval_ms: 20
+      long_press_ms: 3000
+      extra_long_press_ms: 10000
+      short_press_action: None
+      long_press_action: WifiSetup
+      extra_long_press_action: FactoryReset
+
+# Logging
+logging:
+  level: INFO
+  tcp_mirror:
+    enable: true
+    port: 2323

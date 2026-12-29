@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: GPL-3.0-only
+component:
+  name: tps546
+  namespace: PMVoltageRegulator
+  description: "TI TPS546D24A/TPS546D24S PMBus voltage regulator drivers"
+
+drivers:
+  tps546d24a:
+    description: "TI TPS546D24A PMBus voltage regulator"
+    sources:
+      - tps546_driver.cpp
+      - ../pmbus/pmbus_vr_driver.cpp
+    config_struct: VRConfig
+    init_phase: vr
+    limits_source: board
+    max_current: 40000
+  tps546d24s:
+    description: "TI TPS546D24S PMBus voltage regulator"
+    sources:
+      - tps546_driver.cpp
+      - ../pmbus/pmbus_vr_driver.cpp
+    config_struct: VRConfig
+    init_phase: vr
+    limits_source: board
+    max_current: 40000
+
+resources:
+  tasks: []
