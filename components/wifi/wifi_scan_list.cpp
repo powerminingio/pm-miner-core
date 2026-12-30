@@ -103,6 +103,33 @@ void upsertScannedNetwork(ScannedNetwork *networks, size_t max_networks, size_t 
     }
 }
 
+bool strongestAccessPoint(const wifi_ap_record_t *records, size_t count, const char *ssid,
+                          const AvoidedAccessPoints &avoided, ScannedNetwork *out)
+{
+    if (records == nullptr || ssid == nullptr || out == nullptr)
+    {
+        return false;
+    }
+
+    size_t found = 0U;
+    for (size_t i = 0U; i < count; i++)
+    {
+        char record_ssid[kMaxSsidLength] = {};
+        copyScanSsid(records[i].ssid, record_ssid, sizeof(record_ssid));
+        bool skip = std::strcmp(record_ssid, ssid) != 0;
+        for (size_t j = 0U; j < avoided.count; j++)
+        {
+            skip = skip || (std::memcmp(records[i].bssid, avoided.bssid[j],
+                                        sizeof(records[i].bssid)) == 0);
+        }
+        if (!skip)
+        {
+            upsertScannedNetwork(out, 1U, &found, records[i]);
+        }
+    }
+    return found > 0U;
+}
+
 void sortScannedNetworksBySignal(ScannedNetwork *networks, size_t count)
 {
     if (networks == nullptr)

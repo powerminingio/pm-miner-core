@@ -19,6 +19,9 @@
  * - After a roam, ours or one the access point asked for (802.11v), there is no new
  *   attempt for 10 min, so two access points of similar signal do not trade the
  *   station back and forth.
+ * - An access point that gave no address, or that a roam could not join, is avoided for
+ *   30 min: roams and joins take the next strongest. It counts again as soon as it
+ *   gives an address.
  *
  * Not thread-safe: the caller serialises access.
  *
@@ -27,6 +30,7 @@
 
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 
 namespace PMWifi
@@ -44,6 +48,17 @@ static constexpr uint32_t kRoamRescanMs = 5U * 60U * 1000U;
 static constexpr uint32_t kRoamHoldoffMs = 10U * 60U * 1000U;
 /// A scan with no result after this long counts as one that found nothing.
 static constexpr uint32_t kRoamScanTimeoutMs = 20000U;
+/// An access point that gave no address is not joined again for this long.
+static constexpr uint32_t kRoamAvoidMs = 30U * 60U * 1000U;
+/// Access points avoided at a time; a further one replaces the oldest.
+static constexpr size_t kRoamMaxAvoided = 4U;
+
+/// The access points avoided now (WifiRoamPolicy::avoided).
+struct AvoidedAccessPoints
+{
+    uint8_t bssid[kRoamMaxAvoided][6];
+    size_t count;
+};
 
 /**
  * @brief What WiFiManager has to do for roaming
@@ -85,6 +100,18 @@ class WifiRoamPolicy
     /// The access point moved the station (802.11v): the hold-off starts.
     void onRoamed(uint32_t now_ms);
 
+    /// @p bssid gave no address, or a roam could not join it: avoided for kRoamAvoidMs.
+    void avoid(const uint8_t bssid[6], uint32_t now_ms);
+
+    /// @p bssid gives addresses: no longer avoided.
+    void onAddress(const uint8_t bssid[6]);
+
+    /// The user asked for a fresh attempt, or the network changed: nothing is avoided.
+    void clearAvoided();
+
+    /// The access points avoided at @p now_ms.
+    AvoidedAccessPoints avoided(uint32_t now_ms) const;
+
     /// A scan was asked for and its result has not been reported yet.
     bool scanPending() const
     {
@@ -95,8 +122,16 @@ class WifiRoamPolicy
     int8_t meanRssi() const;
 
   private:
+    struct Avoided
+    {
+        uint8_t bssid[6];
+        bool used;
+        uint32_t since_ms;
+    };
+
     static uint32_t elapsed(uint32_t now_ms, uint32_t since_ms);
 
+    Avoided avoided_[kRoamMaxAvoided];
     int8_t samples_[kRoamWindowSamples];
     uint8_t count_;
     uint8_t next_;

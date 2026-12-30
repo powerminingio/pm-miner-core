@@ -143,4 +143,31 @@ TEST(scan_ssid_of_full_32_bytes_is_kept_whole)
     ASSERT_EQ(std::strlen(networks[0].ssid), 32U);
 }
 
+TEST(the_strongest_access_point_that_is_not_avoided_is_the_one_to_join)
+{
+    const wifi_ap_record_t records[] = {
+        record("office", -45, 1U, 0xA1U),
+        record("office guests", -30, 1U, 0xA9U),
+        record("office", -73, 9U, 0xC3U),
+        record("office", -60, 6U, 0xB2U),
+    };
+    const size_t count = sizeof(records) / sizeof(records[0]);
+    AvoidedAccessPoints avoided = {};
+    ScannedNetwork best = {};
+    ASSERT_TRUE(strongestAccessPoint(records, count, "office", avoided, &best));
+    ASSERT_EQ(best.bssid[5], 0xA1U);
+
+    avoided.bssid[0][5] = 0xA1U;
+    avoided.count = 1U;
+    ASSERT_TRUE(strongestAccessPoint(records, count, "office", avoided, &best));
+    ASSERT_EQ(best.bssid[5], 0xB2U);
+    ASSERT_EQ(best.channel, 6U);
+
+    avoided.bssid[1][5] = 0xB2U;
+    avoided.bssid[2][5] = 0xC3U;
+    avoided.count = 3U;
+    ASSERT_FALSE(strongestAccessPoint(records, count, "office", avoided, &best));
+    ASSERT_FALSE(strongestAccessPoint(records, count, "elsewhere", AvoidedAccessPoints{}, &best));
+}
+
 PM_HOST_TEST_MAIN()

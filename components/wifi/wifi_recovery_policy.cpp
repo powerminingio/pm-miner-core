@@ -13,7 +13,7 @@ namespace PMWifi
 
 WifiRecoveryPolicy::WifiRecoveryPolicy()
     : faults_{}, ap_reason_(ProvisioningReason::NONE), verified_(true), has_previous_(false),
-      own_leave_expected_(false), auth_count_(0U), security_count_(0U), unknown_count_(0U),
+      own_leave_expected_(false), roam_leave_expected_(false), roaming_(false), auth_count_(0U), security_count_(0U), unknown_count_(0U),
       not_found_streak_(0U), unverified_failures_(0U), stack_failures_(0U), online_(false),
       dhcp_armed_(false), roam_join_armed_(false), roam_join_since_ms_(0U), dhcp_since_ms_(0U),
       offline_since_ms_(0U), ap_since_ms_(0U), ap_idle_since_ms_(0U), ap_retry_since_ms_(0U), retry_attempts_(0U), test_join_attempts_(0U),
@@ -37,6 +37,8 @@ void WifiRecoveryPolicy::reset(uint32_t now_ms)
     faults_ = WifiPolicyFaults{};
     ap_reason_ = ProvisioningReason::NONE;
     own_leave_expected_ = false;
+    roam_leave_expected_ = false;
+    roaming_ = false;
     stack_failures_ = 0U;
     online_ = false;
     dhcp_armed_ = false;
@@ -59,6 +61,24 @@ void WifiRecoveryPolicy::restartAttempts()
 void WifiRecoveryPolicy::expectOwnLeave()
 {
     own_leave_expected_ = true;
+    roam_leave_expected_ = false;
+}
+
+void WifiRecoveryPolicy::expectRoamLeave()
+{
+    own_leave_expected_ = true;
+    roam_leave_expected_ = true;
+}
+
+void WifiRecoveryPolicy::failRoam()
+{
+    // The link the roam gave up worked: from here on the device is offline.
+    if (roaming_)
+    {
+        roaming_ = false;
+        roam_join_armed_ = false;
+        outages_++;
+    }
 }
 
 void WifiRecoveryPolicy::clearCounters()
@@ -77,6 +97,7 @@ WifiPolicyDecision WifiRecoveryPolicy::decide(WifiPolicyAction action, uint32_t 
     decision.min_delay_ms = min_delay_ms;
     decision.reason = ProvisioningReason::NONE;
     decision.closed_on_cap = false;
+    decision.no_address = false;
     return decision;
 }
 
@@ -146,35 +167,43 @@ bool WifiRecoveryPolicy::unverifiedExhausted(DisconnectKind kind, WifiPolicyDeci
 WifiPolicyDecision WifiRecoveryPolicy::onDisconnect(DisconnectKind kind, uint32_t now_ms)
 {
     // Our own leave and a roam are deliberate moves, not outages.
-    const bool deliberate = (own_leave_expected_ && (kind == DisconnectKind::LOCAL_LEAVE)) ||
-                            (kind == DisconnectKind::ROAMING);
+    const bool own_leave = own_leave_expected_ && (kind == DisconnectKind::LOCAL_LEAVE);
+    const bool own_roam = own_leave && roam_leave_expected_;
+    const bool roam = own_roam || (kind == DisconnectKind::ROAMING);
     if (online_)
     {
         online_ = false;
         offline_since_ms_ = now_ms;
-        if (!deliberate)
+        roaming_ = roam;
+        if (!own_leave && !roam)
         {
             outages_++;
         }
     }
+    else if (!roam)
+    {
+        failRoam();
+    }
+    else
+    {
+        // Steered on before the address was confirmed: still the same roam.
+    }
     dhcp_armed_ = false;
     roam_join_armed_ = false;
 
-    if (own_leave_expected_)
+    own_leave_expected_ = false;
+    roam_leave_expected_ = false;
+    if (roam)
     {
-        own_leave_expected_ = false;
-        if (kind == DisconnectKind::LOCAL_LEAVE)
-        {
-            return decide(WifiPolicyAction::CONNECT, 0U);
-        }
-    }
-
-    if (kind == DisconnectKind::ROAMING)
-    {
-        // The supplicant joins the new access point itself; tick() steps in if it never does.
+        // On a BSS transition the supplicant joins the new access point itself. tick() steps
+        // in when either join never associates.
         roam_join_armed_ = true;
         roam_join_since_ms_ = now_ms;
-        return decide(WifiPolicyAction::NONE, 0U);
+        return decide(own_roam ? WifiPolicyAction::ROAM_JOIN : WifiPolicyAction::NONE, 0U);
+    }
+    if (own_leave)
+    {
+        return decide(WifiPolicyAction::CONNECT, 0U);
     }
 
     WifiPolicyDecision decision = decide(WifiPolicyAction::CONNECT, 0U);
@@ -247,6 +276,7 @@ WifiPolicyDecision WifiRecoveryPolicy::onDisconnect(DisconnectKind kind, uint32_
 WifiPolicyDecision WifiRecoveryPolicy::onConnectStartFailed(uint32_t now_ms)
 {
     (void)now_ms;
+    failRoam();
     return countUnknown();
 }
 
@@ -262,6 +292,8 @@ void WifiRecoveryPolicy::onGotIp()
     online_ = true;
     dhcp_armed_ = false;
     own_leave_expected_ = false;
+    roam_leave_expected_ = false;
+    roaming_ = false;
     clearCounters();
     stack_failures_ = 0U;
     faults_ = WifiPolicyFaults{};
@@ -356,23 +388,28 @@ WifiPolicyDecision WifiRecoveryPolicy::tick(uint32_t now_ms, bool setup_peer_con
     if (roam_join_armed_ && (elapsed(now_ms, roam_join_since_ms_) >= kPolicyRoamJoinTimeoutMs))
     {
         roam_join_armed_ = false;
+        failRoam();
         return decide(WifiPolicyAction::CONNECT, 0U);
     }
 
-    if (dhcp_armed_ && (elapsed(now_ms, dhcp_since_ms_) >= kPolicyDhcpDeadlineMs))
+    const uint32_t dhcp_deadline_ms = roaming_ ? kPolicyRoamDhcpDeadlineMs : kPolicyDhcpDeadlineMs;
+    if (dhcp_armed_ && (elapsed(now_ms, dhcp_since_ms_) >= dhcp_deadline_ms))
     {
+        // A roam has just scanned; an ordinary join needs a scan to know another access point.
+        const uint32_t rejoin_delay_ms = roaming_ ? 0U : kPolicyDhcpRescanMs;
+        failRoam();
         dhcp_armed_ = false;
         faults_.dhcp_timeout = true;
         WifiPolicyDecision decision = {};
-        if (unverifiedExhausted(DisconnectKind::OTHER, &decision))
+        if (!unverifiedExhausted(DisconnectKind::OTHER, &decision))
         {
-            return decision;
+            decision = countUnknown();
+            if (decision.action == WifiPolicyAction::CONNECT)
+            {
+                decision = decide(WifiPolicyAction::DHCP_RETRY, rejoin_delay_ms);
+            }
         }
-        decision = countUnknown();
-        if (decision.action == WifiPolicyAction::CONNECT)
-        {
-            decision.action = WifiPolicyAction::DHCP_RETRY;
-        }
+        decision.no_address = true;
         return decision;
     }
 

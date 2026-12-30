@@ -568,7 +568,7 @@ class WifiProvisioningTests(SystemSources, unittest.TestCase):
             "esp_err_t WiFiManager::connectToConfiguredNetwork()",
         )
         self.assertIn("esp_wifi_set_mode(WIFI_MODE_STA)", body)
-        self.assertIn("configureStaConnection()", body)
+        self.assertIn("configureStaConnection(", body)
         self.assertIn("notifyState(WiFiState::CONNECTING)", body)
         self.assertIn("esp_wifi_connect()", body)
 
@@ -617,6 +617,36 @@ class WifiProvisioningTests(SystemSources, unittest.TestCase):
         restart = extract_function_body(self.wifi_manager, "void WiFiManager::performStackRestart()")
         self.assertIn("policy_.onStackRestartResult(false)", restart)
         self.assertIn("notifyState(WiFiState::ERROR)", restart)
+
+    def test_a_roam_keeps_the_address_and_joins_its_target(self):
+        # ESP-IDF's station handlers clear the address, and with it every socket, on a disconnect.
+        # The hold works only while the linker wraps the two actions they call.
+        cmake = (ROOT_DIR / "components" / "wifi" / "CMakeLists.txt").read_text(encoding="utf-8")
+        hold = (ROOT_DIR / "components" / "wifi" / "sta_address_hold.cpp").read_text(
+            encoding="utf-8")
+        for action in ("esp_netif_action_connected", "esp_netif_action_disconnected"):
+            self.assertIn(f"-Wl,--wrap={action}", cmake)
+            self.assertIn(f"void __wrap_{action}(", hold)
+        # With the link down between the access points, a write failed with "no route" and its owner
+        # closed the socket: the link goes down and up in one step on the lwIP task, after the join.
+        restart = extract_function_body(hold, "esp_err_t restartLink(void *ctx)")
+        self.assertLess(restart.index("netif_set_link_down("), restart.index("netif_set_link_up("))
+        self.assertEqual(hold.count("netif_set_link_down("), 1)
+        self.assertIn("esp_netif_tcpip_exec(&PMWifi::restartLink", hold)
+        retry = extract_function_body(
+            self.wifi_manager, "void WiFiManager::runStationRetry(ReconnectAction action)")
+        leave = retry[retry.index("case ReconnectAction::ROAM:"):]
+        self.assertLess(leave.index("armStaAddressHold();"), leave.index("esp_wifi_disconnect()"))
+        # The supplicant clears a configured BSSID on every disconnect: the target is set after it.
+        self.assertIn("err = joinRoamTarget();", leave[leave.index("ReconnectAction::ROAM_JOIN:"):])
+        events = extract_function_body(
+            self.wifi_manager, "void WiFiManager::onWifiEvent(int32_t event_id, void *event_data)")
+        gone = events[events.index("if (!isStaAddressHeld())\n        {\n            ip_address_ = 0;"):]
+        self.assertLess(gone.index("notifyState(WiFiState::DISCONNECTED);"), gone.index("}"))
+        # to_rssi belongs to the access point in `to`, and only once it confirmed the address.
+        supervise = extract_function_body(self.wifi_manager, "void WiFiManager::superviseRoaming()")
+        self.assertIn("roam_awaiting_rssi_ && !isStaAddressHeld()", supervise)
+        self.assertIn("std::memcmp(last_roam_.to, ap.bssid", supervise)
 
     def test_wifi_manager_provisioning_connect_test_keeps_ap_until_success(self):
         body = extract_function_body(

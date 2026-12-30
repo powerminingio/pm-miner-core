@@ -924,14 +924,15 @@ every retry, fallback, revert and hotspot timer. How it is wired:
 - **What the user sees** (`status.wifi`):
   - `ssid` (online or not) and `credentials_verified`;
   - `last_disconnect_reason` / `last_disconnect_code` (null since the last join);
-  - `outage_count`: times the miner went offline since boot (a disconnect or a
-    lost lease, not its own leave), and `last_outage_reason` /
-    `last_outage_code` for the last one (null after a lost lease). A rejoin
+  - `outage_count`: times the miner went offline since boot (a disconnect, a
+    lost lease or a roam that failed, not its own leave), and `last_outage_reason` /
+    `last_outage_code` for the last one (null after a lost lease or a roam that got no address). A rejoin
     keeps these, unlike `reconnect_count` and the two above.
   - `bssid` and `channel` of the access point while online; `roam_count`
     (since boot) and `last_roam` (`by`: `signal` / `access_point`, `from`,
-    `from_rssi`, `to`, `to_rssi`; `to` and `to_rssi` null until known), see
-    "Roaming".
+    `from_rssi`, `to`, `to_rssi`), see "Roaming". `to` is null until the
+    station has joined; `to_rssi` is null until that access point has confirmed
+    the address, and stays null when it never does.
   - `provisioning_reason`: `no_credentials` / `auth_failed` /
     `security_mismatch` / `unverified_failed` / `on_request`, or null;
   - `setup_hotspot`: `active`, `on_request`, `clients`, `closes_in_s`.
@@ -1022,11 +1023,12 @@ every retry, fallback, revert and hotspot timer. How it is wired:
 
 ### DHCP never completes / IP lost
 - **Code**: `wifi_dhcp_timeout` (warning, auto-clear).
-- **Detected**: associated without an address for 30 s, or
+- **Detected**: associated without an address for 30 s (10 s after a roam), or
   `IP_EVENT_STA_LOST_IP` (lease gone while still associated), which publishes
   network DOWN and restarts the same 30 s deadline.
-- **Reaction**: the fault is raised, then the station leaves and rejoins, so
-  DHCP starts over. It counts towards a stack restart, and towards the
+- **Reaction**: the fault is raised, the access point goes on the avoid list
+  (see "Roaming"), then the station scans, leaves and joins the strongest access
+  point that is not on it, so DHCP starts over. It counts towards a stack restart, and towards the
   4-failure rule for unverified credentials. It clears on the next address.
 - **Remedy**: check the router's DHCP settings; Reconnect Wi-Fi.
 
@@ -1037,23 +1039,39 @@ every retry, fallback, revert and hotspot timer. How it is wired:
   - **Weak link** (`WifiRoamPolicy`): the mean of the last 10 one-second signal
     samples is below -70 dBm. The station scans; when the network's strongest
     access point is another one at least 10 dB above that mean, it leaves and
-    rejoins (`by: signal`), and the join's all-channel scan picks the strongest.
-    A scan that found nothing better is not repeated for 5 min.
+    joins that one by BSSID and channel, without backoff (`by: signal`). A scan that found nothing better is not repeated for 5 min.
   - **Access point request** (802.11k/v): the supplicant answers radio
     measurements and follows BSS transition requests by itself; its disconnect
     (reason 12, `BSS_TRANSITION_DISASSOC`) is `by: access_point`.
 - **Reaction**:
-  - A roam is not an outage (`outage_count` stays) and does not count towards a
-    stack restart, but every disconnect drops the address, so the pool
-    reconnects and hashing pauses for a few seconds.
+  - The address and every open socket survive a roam of either kind, so the pool
+    session goes on (`sta_address_hold`). ESP-IDF's station handlers would clear
+    the address on the disconnect; the linker's `--wrap` puts ours in front of
+    them. The link stays up between the access points, because a write on a link
+    that is down fails with "no route" and its owner closes the socket. After the
+    join the link goes down and up in one step, which makes lwIP ask for the same
+    lease again and announce the station to the new access point.
+  - A roam that keeps its address is not an outage (`outage_count` stays) and does
+    not count towards a stack restart. If the new access point hands out another
+    address, the sockets are lost and the pool reconnects.
+  - A roam that does not get its address confirmed within 10 s, or does not
+    associate, is one outage: the address is released, the network goes DOWN, and
+    the station joins the next strongest access point of the same scan.
+  - **Avoid list**: an access point that gave no address is not joined for 30 min
+    (4 entries, the oldest makes room). With every access point on the list, or no
+    scan younger than 30 s, the station joins the strongest. Reconnect Wi-Fi and
+    new credentials clear the list.
   - After a roam of either kind there is no new attempt for 10 min, so two
     access points of similar signal do not trade the miner back and forth.
-  - An access point transition that has not associated within 15 s gets a
-    plain connect (the policy's safety net).
+  - A join that has not associated within 15 s gets a plain connect (the policy's
+    safety net).
 - **Remedy**: none needed. A miner that keeps roaming has two access points of
-  similar, weak signal: move it or the access points.
+  similar, weak signal: move it or the access points. `to_rssi` null with a new
+  outage: the access point in `to` gives no address, check that it is bridged to
+  the network's DHCP server.
 - **Pinned by**: `test/test_wifi_roam_policy.cpp`,
-  `test/test_wifi_recovery_policy.cpp`, `test/test_wifi_disconnect.cpp`.
+  `test/test_wifi_recovery_policy.cpp`, `test/test_wifi_disconnect.cpp`, static
+  `test_a_roam_keeps_the_address_and_joins_its_target`.
 
 ### Offline for a minute, no better reason
 - **Code**: `wifi_disconnected` (warning, auto-clear; detail: the last

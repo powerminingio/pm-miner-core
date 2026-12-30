@@ -58,16 +58,17 @@ class WifiScanCache
                             uint32_t *out_age_ms, bool *out_scanning) const;
 
     /**
-     * @brief Copy the cached entry for one SSID (one entry, not the list: timer-task stack)
+     * @brief The strongest access point of one network in the last scan
      *
      * @param ssid         Network to look up
-     * @param out          The entry, when found
+     * @param avoided      Access points to leave out
+     * @param out          The access point, when found
      * @param out_age_ms   Age of the result; UINT32_MAX when no scan has completed
      * @param out_scanning True while a scan is running
-     * @return true when the SSID is in the cached result
+     * @return true when the result holds one
      */
-    bool findNetwork(const char *ssid, ScannedNetwork *out, uint32_t *out_age_ms,
-                     bool *out_scanning) const;
+    bool findAccessPoint(const char *ssid, const AvoidedAccessPoints &avoided,
+                         ScannedNetwork *out, uint32_t *out_age_ms, bool *out_scanning) const;
 
     /// Stop a running scan; a SCAN_DONE that still arrives is discarded.
     void abortNetworkScan();
@@ -81,6 +82,7 @@ class WifiScanCache
     bool scan_in_progress_ = false;
     bool scan_cache_valid_ = false;
     size_t scan_cache_count_ = 0U;
+    size_t scan_record_count_ = 0U;
     uint32_t scan_cache_time_ms_ = 0U;
     uint32_t scan_started_ms_ = 0U;
 };

@@ -44,6 +44,20 @@ Three more tasks get caps-allocated stacks at runtime through the same `createTa
 `createPinnedTaskWithDomain()` path and are not listed as deviations: `tcp_log_mirror`, the mining
 result poller (`kMineResultsName`) and the GPIO button task.
 
+## Reserved identifiers for the linker's `--wrap`
+
+`components/wifi/sta_address_hold.cpp` declares and defines `__wrap_esp_netif_action_connected()` and
+`__wrap_esp_netif_action_disconnected()` and calls their `__real_` counterparts. Names with a leading
+double underscore are reserved for the implementation.
+
+**Why:** the linker's `--wrap` option fixes both prefixes, and wrapping is the method ESP-IDF documents
+for changing one of its functions without editing it. The two actions clear the station's address, and
+with it every open socket, on a disconnect. The alternative is a copy of ESP-IDF's station handlers,
+which would have to follow every ESP-IDF release.
+
+**Scope of the deviation:** these four names, in this one file. Outside a roam the wrappers call the
+originals unchanged.
+
 ## Current Policy
 
 - Direct `malloc`, `calloc`, `realloc`, `new`, and `delete` remain forbidden by

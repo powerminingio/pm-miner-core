@@ -155,6 +155,7 @@ void WifiScanCache::onScanDone(const wifi_event_sta_scan_done_t *done)
     portENTER_CRITICAL(&scan_lock_);
     (void)std::memcpy(s_scan_cache, s_scan_staging, sizeof(s_scan_cache));
     scan_cache_count_ = staged_count;
+    scan_record_count_ = record_count;
     scan_cache_time_ms_ = now_ms;
     scan_cache_valid_ = (err == ESP_OK);
     scan_in_progress_ = false;
@@ -189,8 +190,9 @@ void WifiScanCache::getScannedNetworks(ScannedNetwork *out_networks, size_t max_
     portEXIT_CRITICAL(&scan_lock_);
 }
 
-bool WifiScanCache::findNetwork(const char *ssid, ScannedNetwork *out, uint32_t *out_age_ms,
-                                bool *out_scanning) const
+bool WifiScanCache::findAccessPoint(const char *ssid, const AvoidedAccessPoints &avoided,
+                                    ScannedNetwork *out, uint32_t *out_age_ms,
+                                    bool *out_scanning) const
 {
     if ((ssid == nullptr) || (out == nullptr) || (out_age_ms == nullptr) ||
         (out_scanning == nullptr))
@@ -199,14 +201,10 @@ bool WifiScanCache::findNetwork(const char *ssid, ScannedNetwork *out, uint32_t 
     }
 
     const uint32_t now_ms = nowMs();
-    size_t index = 0U;
     portENTER_CRITICAL(&scan_lock_);
-    const bool found = scan_cache_valid_ &&
-                       findScannedNetwork(s_scan_cache, scan_cache_count_, ssid, &index);
-    if (found)
-    {
-        *out = s_scan_cache[index];
-    }
+    // onScanDone() fills the records without the lock while scan_in_progress_ is set.
+    const bool found = scan_cache_valid_ && !scan_in_progress_ &&
+                       strongestAccessPoint(s_scan_records, scan_record_count_, ssid, avoided, out);
     *out_age_ms = scan_cache_valid_ ? (now_ms - scan_cache_time_ms_) : UINT32_MAX;
     *out_scanning = isScanRunning(now_ms);
     portEXIT_CRITICAL(&scan_lock_);

@@ -13,6 +13,7 @@
 
 #include "esp_wifi_types.h"
 #include "wifi_limits.h"
+#include "wifi_roam_policy.h"
 
 namespace PMWifi
 {
@@ -44,6 +45,13 @@ bool findScannedNetwork(const ScannedNetwork *networks, size_t count, const char
  */
 void upsertScannedNetwork(ScannedNetwork *networks, size_t max_networks, size_t *count,
                           const wifi_ap_record_t &record);
+
+/**
+ * @brief The strongest access point of @p ssid that is not in @p avoided
+ * @return false when the records hold none
+ */
+bool strongestAccessPoint(const wifi_ap_record_t *records, size_t count, const char *ssid,
+                          const AvoidedAccessPoints &avoided, ScannedNetwork *out);
 
 /// Strongest signal first.
 void sortScannedNetworksBySignal(ScannedNetwork *networks, size_t count);

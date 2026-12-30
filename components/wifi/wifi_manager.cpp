@@ -10,6 +10,7 @@
 #include "wifi/wifi_nvs_keys.h"
 #include "provisioning_identity.h"
 #include "setup_hotspot_address.h"
+#include "sta_address_hold.h"
 #include "sta_dns_fallback.h"
 #include "wifi_disconnect_reason.h"
 #include "wifi_credential_store.h"
@@ -35,6 +36,8 @@ static constexpr uint8_t kProvisioningApChannel = 1U;
 static constexpr uint8_t kProvisioningMaxConnections = 4U;
 /// Retry delay when the setup hotspot itself refuses to start.
 static constexpr uint32_t kProvisioningStartRetryMs = 5000U;
+/// A scan older than this does not choose the access point to join.
+static constexpr uint32_t kJoinTargetMaxAgeMs = 30000U;
 
 namespace PMWifi
 {
@@ -325,6 +328,7 @@ esp_err_t WiFiManager::stop()
     }
 
     markProvisioningApDown();
+    dropHeldAddress();
 
     // Before the STA netif is destroyed: mDNS holds a pointer to it.
     mdns_.stop();
@@ -444,6 +448,9 @@ esp_err_t WiFiManager::reconnectWithConfiguredCredentials()
     policy_.clearRetryBackoff();
     policy_.restartAttempts();
     portEXIT_CRITICAL(&policy_lock_);
+    portENTER_CRITICAL(&roam_lock_);
+    roam_policy_.clearAvoided();
+    portEXIT_CRITICAL(&roam_lock_);
     if (provisioning_ap_active_)
     {
         background_ap_retry_ = false;
@@ -587,6 +594,7 @@ void WiFiManager::recordRoamStartLocked(RoamKind by, const uint8_t from[6], int8
     }
     roam_awaiting_join_ = true;
     roam_awaiting_rssi_ = false;
+    roam_started_ms_ = nowMs();
 }
 
 void WiFiManager::setSetupPeerQuery(bool (*query)(void *ctx), void *ctx)
@@ -831,6 +839,9 @@ void WiFiManager::onWifiEvent(int32_t event_id, void *event_data)
                 last_roam_.has_to = true;
                 roam_awaiting_join_ = false;
                 roam_awaiting_rssi_ = true;
+                (void)std::memcpy(roam_target_.bssid, event->bssid, sizeof(roam_target_.bssid));
+                roam_target_.channel = event->channel;
+                roam_joined_ms_ = nowMs();
             }
             portEXIT_CRITICAL(&roam_lock_);
         }
@@ -838,7 +849,10 @@ void WiFiManager::onWifiEvent(int32_t event_id, void *event_data)
         {
             ESP_LOGI(TAG, "Associated to AP");
         }
-        notifyState(WiFiState::CONNECTED);
+        if (!isStaAddressHeld())
+        {
+            notifyState(WiFiState::CONNECTED);
+        }
         portENTER_CRITICAL(&policy_lock_);
         policy_.clearRetryBackoff();
         portEXIT_CRITICAL(&policy_lock_);
@@ -891,6 +905,7 @@ void WiFiManager::onWifiEvent(int32_t event_id, void *event_data)
                 portENTER_CRITICAL(&roam_lock_);
                 roam_policy_.onRoamed(nowMs());
                 recordRoamStartLocked(RoamKind::ACCESS_POINT, event->bssid, event->rssi);
+                roam_target_ = ScannedNetwork{};
                 portEXIT_CRITICAL(&roam_lock_);
             }
         }
@@ -900,20 +915,31 @@ void WiFiManager::onWifiEvent(int32_t event_id, void *event_data)
         }
         last_disconnect_reason_ = reason;
 
-        ip_address_ = 0;
-        notifyState(WiFiState::DISCONNECTED);
+        // ESP-IDF's handler, and the hold in it, has run: a roam keeps the address and
+        // nobody is told that the network went away.
+        if (!isStaAddressHeld())
+        {
+            ip_address_ = 0;
+            notifyState(WiFiState::DISCONNECTED);
+        }
 
         // The policy decides what follows (wifi_recovery_policy.h); the action
         // runs on the reconnect timer, never on this event task.
         portENTER_CRITICAL(&policy_lock_);
         const uint32_t outages_before = policy_.outages();
+        const bool was_roaming = policy_.roaming();
         const WifiPolicyDecision decision =
             policy_.onDisconnect(classifyDisconnect(reason), nowMs());
         const bool ended_a_connection = (policy_.outages() != outages_before);
+        const bool roam_failed = was_roaming && !policy_.roaming();
         portEXIT_CRITICAL(&policy_lock_);
         if (ended_a_connection)
         {
             last_outage_reason_ = reason;
+        }
+        if (roam_failed)
+        {
+            onRoamFailed();
         }
         publishPolicyFaults();
         applyPolicyDecision(decision);
@@ -988,7 +1014,31 @@ void WiFiManager::onIPEvent(int32_t event_id, void *event_data)
     if (event_id == IP_EVENT_STA_GOT_IP)
     {
         auto *event = static_cast<ip_event_got_ip_t *>(event_data);
+        const bool roamed = isStaAddressHeld();
+        const bool kept = (ip_address_ == event->ip_info.ip.addr);
+        endStaAddressHold();
+        if (roamed)
+        {
+            portENTER_CRITICAL(&roam_lock_);
+            const uint32_t gap_ms = roam_joined_ms_ - roam_started_ms_;
+            portEXIT_CRITICAL(&roam_lock_);
+            ESP_LOGI(TAG, "Roamed in %lu ms, address %s", static_cast<unsigned long>(gap_ms),
+                     kept ? "kept" : "changed");
+            if (!kept)
+            {
+                // lwIP has aborted the sockets of the old address: everyone starts over.
+                PMCore::ConnectivityNotifier::instance().publishNetworkState(
+                    PMCore::NetworkConnectivityState::DOWN);
+            }
+        }
         ip_address_ = event->ip_info.ip.addr;
+        wifi_ap_record_t ap = {};
+        if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK)
+        {
+            portENTER_CRITICAL(&roam_lock_);
+            roam_policy_.onAddress(ap.bssid);
+            portEXIT_CRITICAL(&roam_lock_);
+        }
 
         ESP_LOGI(TAG, "Got IP: " IPSTR, IP2STR(&event->ip_info.ip));
         ESP_LOGI(TAG, "Gateway: " IPSTR, IP2STR(&event->ip_info.gw));
@@ -1074,7 +1124,7 @@ esp_err_t WiFiManager::clearPersistedCredentials()
     return ESP_OK;
 }
 
-esp_err_t WiFiManager::configureStaConnection()
+esp_err_t WiFiManager::configureStaConnection(const ScannedNetwork *target)
 {
     if (ssid_[0] == '\0')
     {
@@ -1105,13 +1155,93 @@ esp_err_t WiFiManager::configureStaConnection()
     sta_cfg.sta.sae_pwe_h2e = WPA3_SAE_PWE_BOTH;
     sta_cfg.sta.sae_pk_mode = WPA3_SAE_PK_MODE_AUTOMATIC;
     sta_cfg.sta.failure_retry_cnt = 2U;
+    if (target != nullptr)
+    {
+        // Straight to its channel, no scan of the others. The next plain join writes the
+        // config again (sta_directed_), so this pins nothing beyond the join.
+        (void)std::memcpy(sta_cfg.sta.bssid, target->bssid, sizeof(sta_cfg.sta.bssid));
+        sta_cfg.sta.bssid_set = true;
+        sta_cfg.sta.channel = target->channel;
+        sta_cfg.sta.scan_method = WIFI_FAST_SCAN;
+    }
 
     esp_err_t err = esp_wifi_set_config(WIFI_IF_STA, &sta_cfg);
     if (err != ESP_OK)
     {
         ESP_LOGE(TAG, "Failed to set WiFi config: %s", esp_err_to_name(err));
+        return err;
     }
-    return err;
+    sta_directed_ = (target != nullptr);
+    return ESP_OK;
+}
+
+bool WiFiManager::findJoinTarget(ScannedNetwork *out) const
+{
+    portENTER_CRITICAL(&roam_lock_);
+    const AvoidedAccessPoints avoided = roam_policy_.avoided(nowMs());
+    portEXIT_CRITICAL(&roam_lock_);
+    if (avoided.count == 0U)
+    {
+        return false; // the driver picks the strongest itself
+    }
+
+    uint32_t age_ms = UINT32_MAX;
+    bool scanning = false;
+    return scan_cache_.findAccessPoint(ssid_, avoided, out, &age_ms, &scanning) &&
+           (age_ms <= kJoinTargetMaxAgeMs);
+}
+
+esp_err_t WiFiManager::joinRoamTarget()
+{
+    portENTER_CRITICAL(&roam_lock_);
+    const ScannedNetwork target = roam_target_;
+    portEXIT_CRITICAL(&roam_lock_);
+    const esp_err_t err = configureStaConnection(&target);
+    return (err == ESP_OK) ? esp_wifi_connect() : err;
+}
+
+void WiFiManager::dropHeldAddress()
+{
+    if (isStaAddressHeld())
+    {
+        releaseStaAddress(sta_netif_);
+        ip_address_ = 0;
+        notifyState(WiFiState::DISCONNECTED);
+    }
+}
+
+void WiFiManager::onRoamFailed()
+{
+    portENTER_CRITICAL(&roam_lock_);
+    const ScannedNetwork target = roam_target_;
+    if (target.channel != 0U)
+    {
+        roam_policy_.avoid(target.bssid, nowMs());
+    }
+    roam_awaiting_join_ = false;
+    roam_awaiting_rssi_ = false;
+    portEXIT_CRITICAL(&roam_lock_);
+    ESP_LOGW(TAG, "The roam to " MACSTR " failed; joining another access point",
+             MAC2STR(target.bssid));
+    dropHeldAddress();
+}
+
+void WiFiManager::avoidCurrentAccessPoint(bool scan)
+{
+    wifi_ap_record_t ap = {};
+    if (esp_wifi_sta_get_ap_info(&ap) != ESP_OK)
+    {
+        return;
+    }
+    ESP_LOGW(TAG, "No address from " MACSTR ": avoiding it for %lu min", MAC2STR(ap.bssid),
+             static_cast<unsigned long>(kRoamAvoidMs / 60000U));
+    portENTER_CRITICAL(&roam_lock_);
+    roam_policy_.avoid(ap.bssid, nowMs());
+    portEXIT_CRITICAL(&roam_lock_);
+    if (scan)
+    {
+        (void)requestNetworkScan(); // refused within 10 s of the last: that result is used
+    }
 }
 
 esp_err_t WiFiManager::connectToConfiguredNetwork()
@@ -1128,6 +1258,7 @@ esp_err_t WiFiManager::connectToConfiguredNetwork()
 
     const bool was_provisioning = provisioning_ap_active_;
     scan_cache_.abortNetworkScan();
+    dropHeldAddress();
 
     esp_err_t err = esp_wifi_set_mode(WIFI_MODE_STA);
     if (err != ESP_OK)
@@ -1145,7 +1276,8 @@ esp_err_t WiFiManager::connectToConfiguredNetwork()
         markProvisioningApDown();
     }
 
-    err = configureStaConnection();
+    ScannedNetwork target = {};
+    err = configureStaConnection(findJoinTarget(&target) ? &target : nullptr);
     if (err != ESP_OK)
     {
         return err;
@@ -1199,6 +1331,7 @@ esp_err_t WiFiManager::connectFromProvisioningTest()
     portENTER_CRITICAL(&policy_lock_);
     policy_.clearTestJoinAttempts();
     portEXIT_CRITICAL(&policy_lock_);
+    dropHeldAddress();
     ip_address_ = 0;
     scan_cache_.abortNetworkScan(); // the test join needs the station interface to itself
 
@@ -1210,7 +1343,7 @@ esp_err_t WiFiManager::connectFromProvisioningTest()
         return err;
     }
 
-    err = configureStaConnection();
+    err = configureStaConnection(nullptr);
     if (err != ESP_OK)
     {
         provisioning_sta_test_active_ = false;
@@ -1408,6 +1541,7 @@ esp_err_t WiFiManager::startProvisioningAP(ProvisioningReason reason)
         return ESP_ERR_INVALID_STATE;
     }
 
+    dropHeldAddress();
     buildProvisioningIdentity();
     buildProvisioningQrPayload();
 
@@ -1668,9 +1802,11 @@ void WiFiManager::applyPolicyDecision(const WifiPolicyDecision &decision)
         scheduleReconnect(ReconnectAction::WIFI_STACK_RESTART, decision.min_delay_ms);
         break;
 
+    case WifiPolicyAction::ROAM_JOIN:
+        scheduleReconnect(ReconnectAction::ROAM_JOIN, decision.min_delay_ms);
+        break;
+
     case WifiPolicyAction::DHCP_RETRY:
-        ESP_LOGW(TAG, "No address from DHCP within %lu s; rejoining",
-                 static_cast<unsigned long>(kPolicyDhcpDeadlineMs / 1000U));
         scheduleReconnect(ReconnectAction::DHCP_RETRY, decision.min_delay_ms);
         break;
 
@@ -1732,8 +1868,14 @@ void WiFiManager::publishPolicyFaults()
 void WiFiManager::onConnectStartFailed()
 {
     portENTER_CRITICAL(&policy_lock_);
+    const bool was_roaming = policy_.roaming();
     const WifiPolicyDecision decision = policy_.onConnectStartFailed(nowMs());
     portEXIT_CRITICAL(&policy_lock_);
+    if (was_roaming)
+    {
+        last_outage_reason_ = last_disconnect_reason_;
+        onRoamFailed();
+    }
     publishPolicyFaults();
     applyPolicyDecision(decision);
 }
@@ -1774,6 +1916,7 @@ void WiFiManager::revertToPreviousCredentials()
 void WiFiManager::performStackRestart()
 {
     ESP_LOGW(TAG, "Restarting the Wi-Fi stack");
+    dropHeldAddress();
 
     // Stopping while associated posts an ASSOC_LEAVE of our own: not a failure,
     // and connectToConfiguredNetwork() below already starts the next join.
@@ -1898,9 +2041,22 @@ void WiFiManager::supervisionTimerCallback(TimerHandle_t timer)
         peer = self->setup_peer_query_(self->setup_peer_query_ctx_);
     }
 
+    confirmStaAddress(self->sta_netif_);
     portENTER_CRITICAL(&self->policy_lock_);
+    const bool was_roaming = self->policy_.roaming();
     const WifiPolicyDecision decision = self->policy_.tick(nowMs(), peer);
+    const bool roam_failed = was_roaming && !self->policy_.roaming();
     portEXIT_CRITICAL(&self->policy_lock_);
+    if (decision.no_address)
+    {
+        self->avoidCurrentAccessPoint(!roam_failed);
+    }
+    if (roam_failed)
+    {
+        // No disconnect ended this link; don't leave an older reason standing.
+        self->last_outage_reason_ = WIFI_REASON_UNSPECIFIED;
+        self->onRoamFailed();
+    }
     self->publishPolicyFaults();
     self->applyPolicyDecision(decision);
     self->superviseRoaming();
@@ -1920,7 +2076,8 @@ void WiFiManager::superviseRoaming()
         portEXIT_CRITICAL(&roam_lock_);
         return;
     }
-    if (roam_awaiting_rssi_)
+    if (roam_awaiting_rssi_ && !isStaAddressHeld() &&
+        (std::memcmp(last_roam_.to, ap.bssid, sizeof(last_roam_.to)) == 0))
     {
         last_roam_.to_rssi = ap.rssi;
         roam_awaiting_rssi_ = false;
@@ -1960,7 +2117,10 @@ void WiFiManager::evaluateRoamScan(const wifi_ap_record_t &ap, uint32_t now_ms)
     ScannedNetwork best = {};
     uint32_t age_ms = UINT32_MAX;
     bool scanning = false;
-    const bool found = scan_cache_.findNetwork(ssid_, &best, &age_ms, &scanning);
+    portENTER_CRITICAL(&roam_lock_);
+    const AvoidedAccessPoints avoided = roam_policy_.avoided(now_ms);
+    portEXIT_CRITICAL(&roam_lock_);
+    const bool found = scan_cache_.findAccessPoint(ssid_, avoided, &best, &age_ms, &scanning);
     if (scanning || (age_ms > kRoamResultMaxAgeMs))
     {
         return; // not in yet; the policy gives up after kRoamScanTimeoutMs
@@ -1973,6 +2133,7 @@ void WiFiManager::evaluateRoamScan(const wifi_ap_record_t &ap, uint32_t now_ms)
     if (action == RoamAction::ROAM)
     {
         recordRoamStartLocked(RoamKind::SIGNAL, ap.bssid, mean_rssi);
+        roam_target_ = best;
     }
     portEXIT_CRITICAL(&roam_lock_);
 
@@ -2043,6 +2204,7 @@ __attribute__((always_inline)) inline void WiFiManager::runTimerAction(Reconnect
     case ReconnectAction::FULL_RECONFIGURE:
     case ReconnectAction::DHCP_RETRY:
     case ReconnectAction::ROAM:
+    case ReconnectAction::ROAM_JOIN:
         runStationRetry(action);
         return;
 
@@ -2124,9 +2286,18 @@ void WiFiManager::runStationRetry(ReconnectAction action)
     switch (action)
     {
     case ReconnectAction::CONNECT:
+    {
         ESP_LOGI(TAG, "Reconnect timer fired, calling esp_wifi_connect()");
-        err = esp_wifi_connect();
-        if (err == ESP_ERR_WIFI_CONN)
+        // The config of the last join still stands, unless it named one access point or one
+        // is avoided now.
+        ScannedNetwork target = {};
+        const bool directed = findJoinTarget(&target);
+        if (directed || sta_directed_)
+        {
+            err = configureStaConnection(directed ? &target : nullptr);
+        }
+        err = (err == ESP_OK) ? esp_wifi_connect() : err;
+        if ((err == ESP_ERR_WIFI_CONN) || (err == ESP_ERR_WIFI_STATE))
         {
             // A join is already under way (a reconfigure or stack restart just
             // started one): nothing failed, and its own events follow.
@@ -2138,6 +2309,7 @@ void WiFiManager::runStationRetry(ReconnectAction action)
             onConnectStartFailed();
         }
         return;
+    }
 
     case ReconnectAction::FULL_RECONFIGURE:
         ESP_LOGI(TAG, "Reconnect timer fired, full STA reconfigure (last reason: %d)",
@@ -2150,9 +2322,7 @@ void WiFiManager::runStationRetry(ReconnectAction action)
         return;
 
     case ReconnectAction::DHCP_RETRY:
-    case ReconnectAction::ROAM:
-        // Leave and rejoin: DHCP starts over on the next association, and the join's
-        // all-channel scan picks the strongest access point (a roam). The leave is
+        // Leave and rejoin: DHCP starts over on the next association. The leave is
         // ours, so its disconnect is not counted again.
         portENTER_CRITICAL(&policy_lock_);
         policy_.expectOwnLeave();
@@ -2160,9 +2330,33 @@ void WiFiManager::runStationRetry(ReconnectAction action)
         err = esp_wifi_disconnect();
         if (err != ESP_OK)
         {
-            ESP_LOGW(TAG, "Leaving for %s failed: %s",
-                     (action == ReconnectAction::ROAM) ? "a roam" : "a DHCP retry",
-                     esp_err_to_name(err));
+            ESP_LOGW(TAG, "Leaving for a DHCP retry failed: %s", esp_err_to_name(err));
+            onConnectStartFailed();
+        }
+        return;
+
+    case ReconnectAction::ROAM:
+        // Leave, keeping the address (sta_address_hold.h); the disconnect event brings
+        // ROAM_JOIN.
+        portENTER_CRITICAL(&policy_lock_);
+        policy_.expectRoamLeave();
+        portEXIT_CRITICAL(&policy_lock_);
+        armStaAddressHold();
+        err = esp_wifi_disconnect();
+        if (err != ESP_OK)
+        {
+            ESP_LOGW(TAG, "Leaving for a roam failed: %s", esp_err_to_name(err));
+            disarmStaAddressHold();
+            onConnectStartFailed();
+        }
+        return;
+
+    case ReconnectAction::ROAM_JOIN:
+        // After the disconnect event: on a disconnect the supplicant clears a configured BSSID.
+        err = joinRoamTarget();
+        if (err != ESP_OK)
+        {
+            ESP_LOGW(TAG, "The roam's join failed to start: %s", esp_err_to_name(err));
             onConnectStartFailed();
         }
         return;
@@ -2238,6 +2432,9 @@ void WiFiManager::runUserReconnect()
     policy_.clearRetryBackoff();
     policy_.restartAttempts();
     portEXIT_CRITICAL(&policy_lock_);
+    portENTER_CRITICAL(&roam_lock_);
+    roam_policy_.clearAvoided();
+    portEXIT_CRITICAL(&roam_lock_);
     if (isSetupHotspotOnRequest())
     {
         if (!provisioning_sta_test_active_)

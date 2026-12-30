@@ -331,6 +331,9 @@ TEST(associated_without_an_address_for_30_s_is_a_dhcp_timeout)
     ASSERT_EQ(act(d), WifiPolicyAction::DHCP_RETRY);
     ASSERT_EQ(at, kStart + kPolicyDhcpDeadlineMs);
     ASSERT_TRUE(policy.faults().dhcp_timeout);
+    // The access point is to blame, and a scan has time to find another before the leave.
+    ASSERT_TRUE(d.no_address);
+    ASSERT_EQ(d.min_delay_ms, kPolicyDhcpRescanMs);
 
     policy.onAssociated(at);
     policy.onGotIp();
@@ -665,6 +668,94 @@ TEST(a_failed_roam_join_is_handled_as_any_other_disconnect)
                 WifiPolicyAction::CONNECT);
     ASSERT_TRUE(act(policy.tick(kStart + kPolicyRoamJoinTimeoutMs + 1000U, false)) ==
                 WifiPolicyAction::NONE);
+}
+
+/* Our own roam: leave, join the target at once, and only a roam that fails is an outage. */
+TEST(our_roam_joins_its_target_without_backoff_and_is_not_an_outage)
+{
+    WifiRecoveryPolicy policy = onlinePolicy(kStart);
+    policy.expectRoamLeave();
+    const WifiPolicyDecision d = policy.onDisconnect(DisconnectKind::LOCAL_LEAVE, kStart);
+    ASSERT_TRUE(act(d) == WifiPolicyAction::ROAM_JOIN);
+    ASSERT_EQ(d.min_delay_ms, 0U);
+    ASSERT_TRUE(policy.roaming());
+
+    policy.onAssociated(kStart + 300U);
+    ASSERT_TRUE(policy.roaming());
+    policy.onGotIp();
+    ASSERT_TRUE(!policy.roaming());
+    ASSERT_EQ(policy.outages(), 0U);
+}
+
+TEST(a_roam_without_an_address_fails_after_ten_seconds_and_is_an_outage)
+{
+    WifiRecoveryPolicy policy = onlinePolicy(kStart);
+    policy.expectRoamLeave();
+    (void)policy.onDisconnect(DisconnectKind::LOCAL_LEAVE, kStart);
+    policy.onAssociated(kStart);
+
+    ASSERT_TRUE(act(policy.tick(kStart + kPolicyRoamDhcpDeadlineMs - 1U, false)) ==
+                WifiPolicyAction::NONE);
+    const WifiPolicyDecision d = policy.tick(kStart + kPolicyRoamDhcpDeadlineMs, false);
+    ASSERT_TRUE(act(d) == WifiPolicyAction::DHCP_RETRY);
+    ASSERT_TRUE(d.no_address);
+    ASSERT_EQ(d.min_delay_ms, 0U); // the roam's own scan names the next access point
+    ASSERT_TRUE(!policy.roaming());
+    ASSERT_EQ(policy.outages(), 1U);
+
+    // The leave that follows is the same outage.
+    policy.expectOwnLeave();
+    ASSERT_TRUE(act(policy.onDisconnect(DisconnectKind::LOCAL_LEAVE, kStart + 11000U)) ==
+                WifiPolicyAction::CONNECT);
+    ASSERT_EQ(policy.outages(), 1U);
+}
+
+TEST(a_roam_whose_join_fails_is_one_outage)
+{
+    WifiRecoveryPolicy refused = onlinePolicy(kStart);
+    refused.expectRoamLeave();
+    (void)refused.onDisconnect(DisconnectKind::LOCAL_LEAVE, kStart);
+    ASSERT_TRUE(act(refused.onDisconnect(DisconnectKind::NETWORK_MISSING, kStart + 500U)) ==
+                WifiPolicyAction::CONNECT);
+    (void)refused.onDisconnect(DisconnectKind::NETWORK_MISSING, kStart + 2000U);
+    ASSERT_EQ(refused.outages(), 1U);
+
+    WifiRecoveryPolicy never_started = onlinePolicy(kStart);
+    never_started.expectRoamLeave();
+    (void)never_started.onDisconnect(DisconnectKind::LOCAL_LEAVE, kStart);
+    ASSERT_TRUE(act(never_started.onConnectStartFailed(kStart)) == WifiPolicyAction::CONNECT);
+    ASSERT_TRUE(!never_started.roaming());
+    ASSERT_EQ(never_started.outages(), 1U);
+
+    WifiRecoveryPolicy steered = onlinePolicy(kStart);
+    (void)steered.onDisconnect(DisconnectKind::ROAMING, kStart);
+    ASSERT_TRUE(act(steered.tick(kStart + kPolicyRoamJoinTimeoutMs, false)) ==
+                WifiPolicyAction::CONNECT);
+    ASSERT_EQ(steered.outages(), 1U);
+}
+
+TEST(steered_on_before_the_address_is_confirmed_is_still_one_roam)
+{
+    WifiRecoveryPolicy policy = onlinePolicy(kStart);
+    policy.expectRoamLeave();
+    (void)policy.onDisconnect(DisconnectKind::LOCAL_LEAVE, kStart);
+    policy.onAssociated(kStart + 300U);
+    ASSERT_TRUE(act(policy.onDisconnect(DisconnectKind::ROAMING, kStart + 600U)) ==
+                WifiPolicyAction::NONE);
+    ASSERT_TRUE(policy.roaming());
+    policy.onAssociated(kStart + 900U);
+    policy.onGotIp();
+    ASSERT_EQ(policy.outages(), 0U);
+}
+
+TEST(a_plain_leave_after_an_abandoned_roam_leave_is_no_roam)
+{
+    WifiRecoveryPolicy policy = onlinePolicy(kStart);
+    policy.expectRoamLeave();
+    policy.expectOwnLeave(); // the user asked for a reconnect meanwhile
+    ASSERT_TRUE(act(policy.onDisconnect(DisconnectKind::LOCAL_LEAVE, kStart)) ==
+                WifiPolicyAction::CONNECT);
+    ASSERT_TRUE(!policy.roaming());
 }
 
 TEST(test_join_retries_a_refused_password_for_three_attempts_in_all)

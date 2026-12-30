@@ -525,6 +525,7 @@ class WiFiManager : public PMCore::IComponent
         CLOSE_SETUP_ON_REQUEST,
         DHCP_RETRY,
         ROAM,
+        ROAM_JOIN,
         REVERT_CREDENTIALS,
         RETRY_FROM_AP,
         USER_RECONNECT,
@@ -545,7 +546,14 @@ class WiFiManager : public PMCore::IComponent
     esp_err_t loadCredentialsFromNVS();
     esp_err_t connectToConfiguredNetwork();
     esp_err_t connectFromProvisioningTest();
-    esp_err_t configureStaConnection();
+    /// @p target: join this access point only; nullptr: the strongest of the network.
+    esp_err_t configureStaConnection(const ScannedNetwork *target);
+    /// The strongest access point that is not avoided, when one is avoided and a scan is fresh.
+    bool findJoinTarget(ScannedNetwork *out) const;
+    esp_err_t joinRoamTarget();
+    /// The policy has given a roam up: its target is avoided and the kept address goes.
+    void onRoamFailed();
+    void dropHeldAddress();
     void finalizeProvisioningStaSuccess();
     void abortProvisioningStaTest();
     void handleProvisioningTestDisconnect(wifi_err_reason_t reason);
@@ -568,6 +576,8 @@ class WiFiManager : public PMCore::IComponent
     static void supervisionTimerCallback(TimerHandle_t timer);
     void superviseRoaming();
     void evaluateRoamScan(const wifi_ap_record_t &ap, uint32_t now_ms);
+    /// The access point the station is on gave no address: avoid it and look for another.
+    void avoidCurrentAccessPoint(bool scan);
     /// roam_lock_ held.
     void recordRoamStartLocked(RoamKind by, const uint8_t from[6], int8_t from_rssi);
     static esp_err_t reconnectActionHandler(void *ctx);
@@ -628,6 +638,10 @@ class WiFiManager : public PMCore::IComponent
     uint32_t roam_count_ = 0U;
     bool roam_awaiting_join_ = false; ///< The next association fills last_roam_.to
     bool roam_awaiting_rssi_ = false; ///< The next tick with an address fills last_roam_.to_rssi
+    ScannedNetwork roam_target_ = {}; ///< Joined or to be joined by the roam; channel 0: unknown
+    uint32_t roam_started_ms_ = 0U;   ///< Left the old access point
+    uint32_t roam_joined_ms_ = 0U;    ///< Associated with the new one
+    bool sta_directed_ = false;       ///< The driver's config names one access point
     mutable portMUX_TYPE roam_lock_ = portMUX_INITIALIZER_UNLOCKED;
 
     // ESP-IDF handles

@@ -8,11 +8,13 @@
 
 #include "wifi_roam_policy.h"
 
+#include <cstring>
+
 namespace PMWifi
 {
 
 WifiRoamPolicy::WifiRoamPolicy()
-    : samples_{}, count_(0U), next_(0U), sum_(0), scan_pending_(false), scan_since_ms_(0U),
+    : avoided_{}, samples_{}, count_(0U), next_(0U), sum_(0), scan_pending_(false), scan_since_ms_(0U),
       rescan_wait_(false), rescan_since_ms_(0U), holdoff_(false), holdoff_since_ms_(0U)
 {
 }
@@ -107,6 +109,60 @@ void WifiRoamPolicy::onRoamed(uint32_t now_ms)
 {
     holdoff_ = true;
     holdoff_since_ms_ = now_ms;
+}
+
+void WifiRoamPolicy::avoid(const uint8_t bssid[6], uint32_t now_ms)
+{
+    onAddress(bssid); // one entry per access point
+    size_t slot = 0U;
+    for (size_t i = 0U; i < kRoamMaxAvoided; i++)
+    {
+        if (!avoided_[i].used)
+        {
+            slot = i;
+            break;
+        }
+        if (elapsed(now_ms, avoided_[i].since_ms) > elapsed(now_ms, avoided_[slot].since_ms))
+        {
+            slot = i;
+        }
+    }
+    (void)std::memcpy(avoided_[slot].bssid, bssid, sizeof(avoided_[slot].bssid));
+    avoided_[slot].used = true;
+    avoided_[slot].since_ms = now_ms;
+}
+
+void WifiRoamPolicy::onAddress(const uint8_t bssid[6])
+{
+    for (Avoided &entry : avoided_)
+    {
+        if (entry.used && (std::memcmp(entry.bssid, bssid, sizeof(entry.bssid)) == 0))
+        {
+            entry.used = false;
+        }
+    }
+}
+
+void WifiRoamPolicy::clearAvoided()
+{
+    for (Avoided &entry : avoided_)
+    {
+        entry.used = false;
+    }
+}
+
+AvoidedAccessPoints WifiRoamPolicy::avoided(uint32_t now_ms) const
+{
+    AvoidedAccessPoints out = {};
+    for (const Avoided &entry : avoided_)
+    {
+        if (entry.used && (elapsed(now_ms, entry.since_ms) < kRoamAvoidMs))
+        {
+            (void)std::memcpy(out.bssid[out.count], entry.bssid, sizeof(entry.bssid));
+            out.count++;
+        }
+    }
+    return out;
 }
 
 int8_t WifiRoamPolicy::meanRssi() const

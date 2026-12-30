@@ -23,9 +23,10 @@
  *   all, 1 s apart; any other failure, or 20 s without an address, fails it.
  * - A hotspot the user opened closes after 10 min with no phone on it, or 30
  *   min in total.
- * - A roam (802.11v BSS transition, or the driver's own) is not an outage and
- *   not a failure: the supplicant rejoins by itself. Not associated 15 s later,
- *   the station gets a plain connect.
+ * - A roam (our own, or an 802.11v BSS transition the supplicant makes) is not an
+ *   outage and not a failure. It has failed, and is an outage, when its join fails,
+ *   when it has not associated after 15 s, or when the new access point has not
+ *   confirmed the address after 10 s; an ordinary join follows.
  *
  * Not thread-safe: the caller serialises access.
  *
@@ -69,6 +70,11 @@ static constexpr uint32_t kPolicyTestJoinTimeoutMs = 20000U;
 static constexpr uint32_t kPolicyTestJoinRetryDelayMs = 1000U;
 /// A roam that has not associated within this long gets a plain connect.
 static constexpr uint32_t kPolicyRoamJoinTimeoutMs = 15000U;
+/// A roam's new access point has this long to confirm the address (kPolicyDhcpDeadlineMs
+/// for an ordinary join): the link it left worked, so it is given up sooner.
+static constexpr uint32_t kPolicyRoamDhcpDeadlineMs = 10000U;
+/// Pause before leaving an access point that gave no address: a scan finds the next one.
+static constexpr uint32_t kPolicyDhcpRescanMs = 5000U;
 
 /**
  * @brief A disconnect reason, as far as recovery cares
@@ -106,6 +112,7 @@ enum class WifiPolicyAction : uint8_t
     FULL_RECONFIGURE,  ///< Re-apply the station config, then connect
     STACK_RESTART,     ///< esp_wifi_stop + esp_wifi_start, then connect
     DHCP_RETRY,        ///< Leave and rejoin to restart DHCP
+    ROAM_JOIN,         ///< We left for a roam: join its target now
     ENTER_FALLBACK_AP, ///< Open the setup hotspot (not cancellable)
     REVERT_CREDENTIALS,///< Go back to the previous, verified credentials
     RETRY_FROM_AP,     ///< Try the stored credentials, keeping the hotspot up
@@ -122,6 +129,7 @@ struct WifiPolicyDecision
     uint32_t min_delay_ms;
     ProvisioningReason reason; ///< ENTER_FALLBACK_AP only
     bool closed_on_cap;        ///< CLOSE_ON_REQUEST only: the 30 min cap, not idle
+    bool no_address;           ///< The access point joined gave no address in time
 };
 
 /**
@@ -157,6 +165,9 @@ class WifiRecoveryPolicy
 
     /// The next disconnect is one we caused; it is not a failure.
     void expectOwnLeave();
+
+    /// The same, to join another access point of the network: a roam starts.
+    void expectRoamLeave();
 
     WifiPolicyDecision onDisconnect(DisconnectKind kind, uint32_t now_ms);
 
@@ -211,8 +222,14 @@ class WifiRecoveryPolicy
     /// Associated, online, or a deliberate fresh attempt: the next retry is the first.
     void clearRetryBackoff();
 
-    /// Times the device went from online to offline since boot (a disconnect or a lost
-    /// lease; never our own leave). Unlike retryAttempts(), a rejoin does not clear it.
+    /// A roam is under way: left one access point, address not yet confirmed on the next.
+    bool roaming() const
+    {
+        return roaming_;
+    }
+
+    /// Times the device went from online to offline since boot (a disconnect, a lost lease
+    /// or a roam that failed; never our own leave). Unlike retryAttempts(), a rejoin does not clear it.
     uint32_t outages() const
     {
         return outages_;
@@ -250,6 +267,7 @@ class WifiRecoveryPolicy
     bool unverifiedExhausted(DisconnectKind kind, WifiPolicyDecision *out);
     void raiseKindFault(DisconnectKind kind);
     void clearCounters();
+    void failRoam();
     static uint32_t elapsed(uint32_t now_ms, uint32_t since_ms);
 
     WifiPolicyFaults faults_;
@@ -257,6 +275,8 @@ class WifiRecoveryPolicy
     bool verified_;
     bool has_previous_;
     bool own_leave_expected_;
+    bool roam_leave_expected_;
+    bool roaming_;
     uint8_t auth_count_;
     uint8_t security_count_;
     uint8_t unknown_count_;
