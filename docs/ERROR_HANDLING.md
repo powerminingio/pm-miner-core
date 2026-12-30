@@ -1037,9 +1037,10 @@ every retry, fallback, revert and hotspot timer. How it is wired:
   described in `last_roam`, logged with both access points' BSSID and signal.
 - **Detected**:
   - **Weak link** (`WifiRoamPolicy`): the mean of the last 10 one-second signal
-    samples is below -70 dBm. The station scans; when the network's strongest
+    samples is below -67 dBm. The station scans; when the network's strongest
     access point is another one at least 10 dB above that mean, it leaves and
-    joins that one by BSSID and channel, without backoff (`by: signal`). A scan that found nothing better is not repeated for 5 min.
+    joins that one by BSSID and channel, without backoff (`by: signal`). A scan
+    that found nothing better is not repeated for 5 min.
   - **Access point request** (802.11k/v): the supplicant answers radio
     measurements and follows BSS transition requests by itself; its disconnect
     (reason 12, `BSS_TRANSITION_DISASSOC`) is `by: access_point`.
@@ -1061,7 +1062,7 @@ every retry, fallback, revert and hotspot timer. How it is wired:
     (4 entries, the oldest makes room). With every access point on the list, or no
     scan younger than 30 s, the station joins the strongest. Reconnect Wi-Fi and
     new credentials clear the list.
-  - After a roam of either kind there is no new attempt for 10 min, so two
+  - After a roam of either kind there is no new attempt for 1 min, so two
     access points of similar signal do not trade the miner back and forth.
   - A join that has not associated within 15 s gets a plain connect (the policy's
     safety net).

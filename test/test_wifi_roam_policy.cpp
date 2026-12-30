@@ -58,23 +58,23 @@ TEST(nothing_happens_until_the_window_is_full)
 TEST(a_weak_mean_asks_for_a_scan_and_the_threshold_itself_does_not)
 {
     WifiRoamPolicy at_threshold;
-    ASSERT_TRUE(fillAndTick(at_threshold, -70, kStart) == RoamAction::NONE);
+    ASSERT_TRUE(fillAndTick(at_threshold, -67, kStart) == RoamAction::NONE);
 
     WifiRoamPolicy below;
-    ASSERT_TRUE(fillAndTick(below, -71, kStart) == RoamAction::SCAN);
+    ASSERT_TRUE(fillAndTick(below, -68, kStart) == RoamAction::SCAN);
 }
 
 TEST(the_mean_is_exact_not_rounded)
 {
-    // Nine samples at -70 and one at -71: mean -70.1, below the threshold.
+    // Nine samples at -67 and one at -68: mean -67.1, below the threshold.
     WifiRoamPolicy policy;
     for (uint8_t i = 0U; i + 1U < kRoamWindowSamples; i++)
     {
-        policy.sample(-70);
+        policy.sample(-67);
     }
-    policy.sample(-71);
+    policy.sample(-68);
     ASSERT_TRUE(policy.tick(kStart) == RoamAction::SCAN);
-    ASSERT_EQ(policy.meanRssi(), -70);
+    ASSERT_EQ(policy.meanRssi(), -67);
 }
 
 TEST(the_window_slides)
@@ -148,7 +148,7 @@ TEST(a_lost_scan_is_given_up_and_waits_like_a_fruitless_one)
     ASSERT_TRUE(policy.tick(gave_up + kRoamRescanMs) == RoamAction::SCAN);
 }
 
-TEST(after_our_roam_nothing_for_ten_minutes)
+TEST(after_our_roam_nothing_for_one_minute)
 {
     WifiRoamPolicy policy = scanningPolicy(kStart);
     const uint32_t roamed = kStart + 3000U;
@@ -158,7 +158,7 @@ TEST(after_our_roam_nothing_for_ten_minutes)
     ASSERT_TRUE(policy.tick(roamed + kRoamHoldoffMs) == RoamAction::SCAN);
 }
 
-TEST(after_a_roam_the_access_point_asked_for_nothing_for_ten_minutes)
+TEST(after_a_roam_the_access_point_asked_for_nothing_for_one_minute)
 {
     WifiRoamPolicy policy;
     policy.onRoamed(kStart);

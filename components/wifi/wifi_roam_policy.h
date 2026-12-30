@@ -6,18 +6,17 @@
  * A pure state machine like WifiRecoveryPolicy: no FreeRTOS, ESP-IDF or NVS calls, and
  * time is passed in, so the host tests drive it directly. WiFiManager feeds it the
  * link's signal once a second while online, runs the scan it asks for, and leaves and
- * rejoins when it says ROAM; the join's all-channel scan then picks the strongest
- * access point of the network.
+ * joins the access point the scan found when it says ROAM.
  *
  * Policy (docs/ERROR_HANDLING.md, Wi-Fi roaming):
  * - The link is weak when the mean of the last 10 one-second samples is below
- *   -70 dBm. A weak link asks for a scan.
+ *   -67 dBm. A weak link asks for a scan.
  * - The strongest access point of the same network moves the station when it is
  *   another access point and at least 10 dB above that mean.
  * - A scan that found nothing better (or never finished) is not repeated for 5 min;
  *   each one takes the radio off its channel.
  * - After a roam, ours or one the access point asked for (802.11v), there is no new
- *   attempt for 10 min, so two access points of similar signal do not trade the
+ *   attempt for 1 min, so two access points of similar signal do not trade the
  *   station back and forth.
  * - An access point that gave no address, or that a roam could not join, is avoided for
  *   30 min: roams and joins take the next strongest. It counts again as soon as it
@@ -37,7 +36,7 @@ namespace PMWifi
 {
 
 /// A link whose mean signal is below this looks for a stronger access point.
-static constexpr int16_t kRoamWeakRssiDbm = -70;
+static constexpr int16_t kRoamWeakRssiDbm = -67;
 /// How much stronger than the link's mean a candidate access point has to be.
 static constexpr int16_t kRoamMinGainDb = 10;
 /// One-second signal samples the mean is taken over.
@@ -45,7 +44,7 @@ static constexpr uint8_t kRoamWindowSamples = 10U;
 /// After a scan that found nothing better: no new scan for this long.
 static constexpr uint32_t kRoamRescanMs = 5U * 60U * 1000U;
 /// After a roam of either kind: no new attempt for this long.
-static constexpr uint32_t kRoamHoldoffMs = 10U * 60U * 1000U;
+static constexpr uint32_t kRoamHoldoffMs = 60U * 1000U;
 /// A scan with no result after this long counts as one that found nothing.
 static constexpr uint32_t kRoamScanTimeoutMs = 20000U;
 /// An access point that gave no address is not joined again for this long.
@@ -91,7 +90,7 @@ class WifiRoamPolicy
      * @param candidate_rssi_dbm signal of the network's strongest access point
      * @param candidate_is_current that access point is the one the station is on
      * @return ROAM when the candidate is another access point at least kRoamMinGainDb
-     *         above the link's mean (the 10 min hold-off starts); else NONE and the
+     *         above the link's mean (the 1 min hold-off starts); else NONE and the
      *         5 min rescan wait starts
      */
     RoamAction onScanResult(bool found, int8_t candidate_rssi_dbm, bool candidate_is_current,
